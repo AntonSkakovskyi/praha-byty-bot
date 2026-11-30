@@ -1,0 +1,64 @@
+name: Пошук квартир
+
+on:
+  schedule:
+    # кожні 10 хвилин (час UTC; GitHub іноді запускає із затримкою 5–15 хв)
+    # для приватного репозиторію постав "*/30 * * * *", щоб вкластися в безкоштовні 2000 хв/міс
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Що зробити"
+        type: choice
+        default: check
+        options: [check, test, chat-id, reset]
+
+concurrency:
+  group: flat-search
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      STATE_PATH: state/state.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # стан (які оголошення вже бачили) живе в кеші GitHub, без комітів у репозиторій
+      - name: Відновити стан
+        if: ${{ inputs.mode != 'reset' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Тестове повідомлення
+        if: ${{ inputs.mode == 'test' }}
+        run: python -m bot.main --test
+
+      - name: Показати chat id
+        if: ${{ inputs.mode == 'chat-id' }}
+        run: python -m bot.main --chat-id
+
+      - name: Перевірити оголошення
+        if: ${{ inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset' }}
+        run: python -m bot.main
+
+      - name: Зберегти стан
+        if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset') }}
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
