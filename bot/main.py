@@ -8,14 +8,20 @@ import os
 import sys
 import time
 import traceback
+from dataclasses import asdict, fields
 
-from . import analyze, http, notify, store
+from . import analyze, http, notify, runlog, store, table
 from . import config as config_mod
 from .locality import fold
 from .models import Listing
 from .sources import bazos, bezrealitky, sreality, telegram, ulovdomov
 
 ERROR_ALERT_AFTER = 3
+# для цих джерел деталі — окремий запит на сайт, тому їх кількість за запуск обмежена
+PAGED_SOURCES = {"sreality", "ulovdomov", "bazos"}
+QUEUE_KEEP_DAYS = 3
+BASELINE_PER_RUN = 10  # поки перевіряється стара «база», у чат іде небагато
+SEND_PAUSE = 3.2  # Telegram: ~20 повідомлень на хвилину в групу
 
 
 def load_cfg() -> dict:
@@ -60,15 +66,15 @@ def collect(cfg: dict, state: dict, report: dict) -> tuple[list[Listing], dict]:
     return items, modules
 
 
-def quick_reject(l: Listing, cfg: dict) -> bool:
+def quick_reject(l: Listing, cfg: dict) -> str | None:
     s, b = cfg["search"], cfg["budget"]
     if l.disposition and l.disposition not in s["dispositions"] and not l.source.startswith("tg:"):
-        return True
+        return "тип житла не зі списку"
     if l.agency and not s.get("include_agencies"):
-        return True
+        return "агентство"
     if l.rent and l.rent > b["exceptional_max_total"]:
-        return True
-    return False
+        return "оренда дорожча за ліміт"
+    return None
 
 
 def dedup_key(l: Listing) -> str | None:
@@ -92,17 +98,24 @@ def run(dry_run: bool = False) -> None:
         state["config_errors"] = err_sig
     state.setdefault("sent_keys", {})
     first_run = not state["seen"]
+    log = runlog.RunLog()
     now = time.time()
     report: dict = {}
 
     items, modules = collect(cfg, state, report)
-    new = [l for l in items if l.id not in state["seen"]]
-    print(f"Зібрано {len(items)}, нових {len(new)}, перший запуск: {first_run}")
+    log.sources, log.collected = report, len(items)
+    queued = load_queue(state, now)
+    queued_ids = {l.id for l in queued}
+    new = [l for l in items if l.id not in state["seen"] and l.id not in queued_ids]
+    log.new = len(new)
+    print(f"Зібрано {len(items)}, нових {len(new)}, у черзі {len(queued)}, перший запуск: {first_run}")
 
     todo = []
     for l in new:
-        if quick_reject(l, cfg):
+        why = quick_reject(l, cfg)
+        if why:
             state["seen"][l.id] = now
+            log.quick[why] += 1
         else:
             todo.append(l)
 
@@ -112,46 +125,71 @@ def run(dry_run: bool = False) -> None:
         return -1 if c.reject and "ціну" not in (c.reject or "") else c.score
 
     todo.sort(key=prelim, reverse=True)
-    cap = 40 if first_run else 60
+    cap = cfg["notify"]["max_details_per_run"]
 
     passed: list[Listing] = []
-    for i, l in enumerate(todo):
-        if i >= cap:
-            if first_run:
-                state["seen"][l.id] = now  # решту старих просто позначаємо
-            continue  # інакше відкриємо на наступному запуску
-        mod = modules[l.id]
+    opened = 0
+    for l in todo:
+        paged = l.source in PAGED_SOURCES
+        if paged and opened >= cap:
+            log.not_checked[l.source] += 1  # НЕ позначаємо баченим — перевіримо наступного разу
+            continue
         try:
-            full = mod.detail(l)
-            http.polite_pause(0.3)
+            full = modules[l.id].detail(l)
+            if paged:
+                opened += 1
+                http.polite_pause(0.3)
         except Exception as e:  # noqa: BLE001
             print(f"detail failed {l.id}: {e}")
+            opened += paged
+            log.other.append((l, f"помилка відкриття: {str(e)[:100]}"))
             continue  # спробуємо наступного разу
         state["seen"][l.id] = now
         if full is None:
+            log.other.append((l, "оголошення вже зняте"))
             continue
         analyze.analyze(full, cfg)
         if full.reject:
+            log.rejected.append(full)
             print(f"  ✗ {l.id}: {full.reject}")
             continue
         key = dedup_key(full)
         if key and key in state["sent_keys"]:
+            log.other.append((full, "дубль уже врахованого оголошення"))
             continue
         if key:
             state["sent_keys"][key] = now
         passed.append(full)
         print(f"  ✓ {l.id}: {full.score} б., ~{full.total} Kč")
 
-    passed.sort(key=lambda x: x.score, reverse=True)
-    limit = cfg["notify"]["first_run_top"] if first_run else cfg["notify"]["max_per_run"]
+    n = cfg["notify"]
+    everything = sorted(queued + passed, key=lambda x: x.score, reverse=True)
+    # слабші прохідні не засмічують чат: вони є в таблиці
+    pool = [l for l in everything if l.score >= n["telegram_min_score"]]
+    table_only = [l for l in everything if l.score < n["telegram_min_score"]]
+    # «база» — те, що вже висіло на сайтах на момент першого запуску; вона перевіряється кілька запусків
+    baseline = first_run or state.get("baseline", False)
+    if first_run:
+        limit = n["first_run_top"]
+    else:
+        limit = min(BASELINE_PER_RUN, n["max_per_run"]) if baseline else n["max_per_run"]
+    to_send, rest = pool[:limit], pool[limit:]
+    if baseline:  # стару базу не ставимо в чергу, щоб не завалити чат: вона вся в таблиці
+        table_only += rest
+        rest = []
+    state["baseline"] = baseline and bool(log.not_checked)
 
     if first_run:
         lines = ["🤖 <b>Бот запущено!</b> Ось що він бачить зараз:"]
         for k, v in report.items():
             if not k.startswith("_"):
                 lines.append(f"• {k}: {v}")
-        lines.append(f"\nПідходить зараз: {len(passed)}. Надсилаю {min(limit, len(passed))} найкращих, "
-                     "далі — лише нові оголошення.")
+        lines.append(f"\nПідходить із перевірених: {len(everything)}. Зараз надсилаю {len(to_send)} найкращих.")
+        if table_only:
+            lines.append(f"Решта {len(table_only)} — у таблиці (у чат ідуть найкращі, з балом від {n['telegram_min_score']}).")
+        if log.not_checked:
+            lines.append(f"Ще {sum(log.not_checked.values())} оголошень перевірю в наступних запусках "
+                         f"(у чат до {BASELINE_PER_RUN} найкращих за запуск, решта в таблиці).")
         send(dry_run, "\n".join(lines))
     for alert in report.get("_alerts", []):
         send(dry_run, f"⚠️ Джерело не працює вже {ERROR_ALERT_AFTER} запуски поспіль:\n{alert}\n"
@@ -159,20 +197,106 @@ def run(dry_run: bool = False) -> None:
     for name in report.get("_recovered", []):
         send(dry_run, f"✅ Джерело {name} знову працює.")
 
-    n = cfg["notify"]
-    for l in passed[:limit]:
+    failed: list[Listing] = []
+    for l in to_send:
         if dry_run:
             print("--- DRY RUN ---")
             print((f"[фото: {l.image}]\n" if l.image else "") + notify.format_listing(l, n["description_chars"]) + f"\n[кнопка: {l.url}]\n")
         else:
-            notify.send_listing(l, n["with_photo"], n["description_chars"])
-            time.sleep(0.7)
-    if len(passed) > limit:
-        send(dry_run, f"…і ще {len(passed) - limit} варіантів нижче за балом (не надіслано, щоб не спамити).")
+            ok = notify.send_listing(l, n["with_photo"], n["description_chars"])
+            if not ok and notify.configured():
+                failed.append(l)
+                continue
+            if notify.configured():
+                time.sleep(SEND_PAUSE)
+        log.passed.append((l, "sent"))
+
+    waiting = failed + rest
+    log.passed += [(l, "queued") for l in waiting]
+    log.passed += [(l, "table") for l in table_only]
+    state["queue"] = [{**asdict(l), "queued_at": queued_at(l, now)} for l in waiting]
+    if rest and any(l.id not in queued_ids for l in rest):
+        send(dry_run, f"…ще {len(waiting)} варіантів у черзі, прийдуть у наступних запусках.")
 
     state["sent_keys"] = {k: v for k, v in state["sent_keys"].items() if v >= now - 45 * 86400}
+    fresh_rows = update_catalog(state, log, now)
     if not dry_run:
         store.save(state)
+    save_reports(log, cfg, state, first_run, dry_run, fresh_rows, now)
+
+
+def load_queue(state: dict, now: float) -> list[Listing]:
+    """Прохідні оголошення, що не влізли в ліміт минулих запусків."""
+    names = {f.name for f in fields(Listing)}
+    out = []
+    for raw in state.get("queue", []):
+        if raw.get("queued_at", 0) < now - QUEUE_KEEP_DAYS * 86400:
+            continue
+        l = Listing(**{k: v for k, v in raw.items() if k in names})
+        l.signals["queued_at"] = raw["queued_at"]
+        out.append(l)
+    return out
+
+
+def queued_at(l: Listing, now: float) -> float:
+    return l.signals.get("queued_at", now)
+
+
+def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
+    """Додає результати запуску в накопичувальну таблицю. Повертає кількість нових рядків."""
+    catalog = table.prune(state.get("catalog", {}), now)
+    found = f"{log.started:%d.%m %H:%M}"
+    items = log.passed + [(l, "rejected") for l in log.rejected if table.worth_a_look(l)]
+    fresh = 0
+    for l, status in items:
+        old = catalog.get(l.id)
+        fresh += old is None
+        catalog[l.id] = table.row(l, status, old["found"] if old else found, old["ts"] if old else now)
+    state["catalog"] = catalog
+    state["table_unsent"] = state.get("table_unsent", 0) + fresh
+    return fresh
+
+
+def save_reports(log: runlog.RunLog, cfg: dict, state: dict, first_run: bool, dry_run: bool,
+                 fresh_rows: int, now: float) -> None:
+    """Звіт і таблиця не мають ламати запуск: стан уже збережено."""
+    n = cfg["notify"]
+    manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    on_demand = first_run or manual
+    # черга неперевірених щойно закінчилась — таблиця вперше повна
+    backlog_done = state.get("backlog", False) and not log.not_checked
+    state["backlog"] = bool(log.not_checked)
+
+    try:
+        path = log.write()
+        print(f"Звіт: {path}")
+        mode = n["send_log"]
+        wanted = (mode == "first_and_manual" and on_demand) or (
+            mode == "with_new" and (log.rejected or log.passed))
+        if wanted and not dry_run:
+            notify.send_document(path, "📄 Повний звіт запуску: прохідні, відсіяні та причини.")
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+
+    try:
+        if not state.get("catalog"):
+            return
+        path = table.write(state["catalog"], runlog.DIR, f"{log.started:%Y-%m-%d_%H-%M-%S}")
+        print(f"Таблиця: {path} (+{fresh_rows} нових)")
+        every = n["table_every_hours"]
+        due = bool(every and state.get("table_unsent") and now - state.get("table_sent_at", 0) >= every * 3600)
+        if not dry_run and (on_demand or backlog_done or due):
+            rows = state["catalog"].values()
+            ok_count = sum(x["status"] != "rejected" for x in rows)
+            caption = (f"📊 Таблиця за {table.KEEP_DAYS} днів: прохідних {ok_count}, "
+                       f"перевірити очима {len(rows) - ok_count}. Нових з минулої: {state.get('table_unsent', 0)}.")
+            if notify.send_document(path, caption):
+                state["table_sent_at"], state["table_unsent"] = now, 0
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+    finally:
+        if not dry_run:
+            store.save(state)
 
 
 def send(dry_run: bool, text: str) -> None:

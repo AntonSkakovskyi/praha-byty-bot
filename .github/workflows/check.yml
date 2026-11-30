@@ -56,6 +56,16 @@ jobs:
         if: ${{ inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset' }}
         run: python -m bot.main
 
+      # повний звіт запуску: Actions → відкрити запуск → внизу «Artifacts»
+      - name: Зберегти звіт
+        if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ github.run_number }}-${{ github.run_attempt }}
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Зберегти стан
         if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset') }}
         uses: actions/cache/save@v4

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import html
 import os
+import time
+from datetime import date
 
 from . import http
 from .models import Listing
@@ -18,6 +20,8 @@ PHONE_HINT = {
     "bazos": "на сайті — «Zobrazit telefon» під оголошенням",
 }
 YES_Q = {"yes": "✅", "unknown": "❓"}
+TWO_Q = {"yes": "✅ так", "likely": "🟢 схоже, так", "unknown": "❓", "doubtful": "🟠 сумнівно",
+         "negotiate": "🟠 треба домовлятися"}
 FURN = {"yes": "так", "partial": "частково", "no": "ні", None: "не вказано"}
 CAPTION_LIMIT = 1024
 TEXT_LIMIT = 4096
@@ -63,17 +67,20 @@ def format_listing(l: Listing, description_chars: int = 200, limit: int = TEXT_L
     lines += [
         f"🔐 Застава: {e(sig.get('deposit', 'не вказано'))}",
         f"🛋 Меблі: {FURN.get(l.furnished, 'не вказано')}",
-        f"📝 Прописка: {YES_Q[sig.get('registration', 'unknown')]}   👥 Вдвох: {YES_Q[sig.get('two', 'unknown')]}",
+        f"📝 Прописка: {YES_Q[sig.get('registration', 'unknown')]}   👥 Вдвох: {TWO_Q[sig.get('two', 'unknown')]}",
     ]
     if l.available_from:
-        lines.append(f"📅 Вільна з {_date(l.available_from)}")
+        if l.available_from <= date.today().isoformat():
+            lines.append("📅 Вільна вже зараз")
+        else:
+            lines.append(f"📅 Вільна з {_date(l.available_from)}")
     lines.append(f"👤 {owner} · {e(SOURCE_NAMES.get(l.source, l.source))}")
     lines.append(phone)
 
     warns = list(l.warnings)
     if l.source == "bazos":
         warns.append("Bazoš: перевір власника, без передоплат до перегляду")
-    if any(YES_Q[sig.get(k, "unknown")] == "❓" for k in ("registration", "two")):
+    if "unknown" in (sig.get("registration", "unknown"), sig.get("two", "unknown")):
         warns.append("❓ = не згадано в оголошенні — спитай першим ділом")
     tail = [f"⚠️ {e(w)}" for w in warns]
 
@@ -94,12 +101,40 @@ def _keyboard(l: Listing) -> dict:
     return {"inline_keyboard": [[{"text": "🔗 Відкрити оголошення", "url": l.url}]]}
 
 
-def _post(method: str, payload: dict) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
-    r = http.request("POST", f"https://api.telegram.org/bot{token}/{method}", json=payload)
-    if not r.ok:
-        print(f"Telegram {method} error {r.status_code}: {r.text[:300]}")
-    return r.ok
+def _post(method: str, payload: dict, file_path: str | None = None) -> bool:
+    """Надсилає запит у Telegram. При 429 чекає стільки, скільки просить Telegram."""
+    url = f"https://api.telegram.org/bot{os.getenv('TELEGRAM_BOT_TOKEN')}/{method}"
+    for attempt in range(4):
+        try:
+            if file_path:
+                with open(file_path, "rb") as f:
+                    r = http.session.post(url, data=payload, files={"document": f}, timeout=60)
+            else:
+                r = http.session.post(url, json=payload, timeout=25)
+        except Exception as e:  # noqa: BLE001 — не друкуємо URL: у ньому токен
+            print(f"Telegram {method}: мережева помилка {type(e).__name__}")
+            return False  # могло й дійти — не повторюємо наосліп
+        if r.status_code == 429 and attempt < 3:
+            try:
+                wait = int(r.json()["parameters"]["retry_after"])
+            except (ValueError, KeyError, TypeError):
+                wait = 30
+            time.sleep(min(wait, 90) + 1)
+            continue
+        if not r.ok:
+            print(f"Telegram {method} error {r.status_code}: {r.text[:300]}")
+        return r.ok
+    return False
+
+
+def configured() -> bool:
+    return _configured()
+
+
+def send_document(path: str, caption: str) -> bool:
+    if not _configured():
+        return False
+    return _post("sendDocument", {"chat_id": os.getenv("TELEGRAM_CHAT_ID"), "caption": caption[:CAPTION_LIMIT]}, path)
 
 
 def _configured() -> bool:

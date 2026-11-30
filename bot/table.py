@@ -1,0 +1,104 @@
+"""Накопичувальна Excel-таблиця: усі прохідні оголошення (і надіслані, і ні) та спірні відсіяні.
+
+Дані живуть у state["catalog"], файл щоразу збирається з них наново.
+"""
+from __future__ import annotations
+
+import os
+
+from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from .models import Listing
+
+KEEP_DAYS = 14
+DESC_CHARS = 1000
+
+STATUS = {"sent": "надіслано в TG", "queued": "у черзі в TG", "table": "лише в таблиці", "rejected": "відсіяно"}
+TWO = {"yes": "так", "likely": "схоже, так", "unknown": "невідомо", "doubtful": "сумнівно",
+       "negotiate": "домовлятися", "no": "ні"}
+# відсіяні з цими причинами не варто навіть передивлятися
+HOPELESS = ("лише для жінки", "шукаю", "короткострокова", "не здають іноземцям", "без можливості прописки",
+            "тип ")
+
+# (заголовок, ключ, ширина)
+COLUMNS = [
+    ("Знайдено", "found", 16), ("Статус", "status", 16), ("Причина відсіву", "reject", 30), ("Бал", "score", 6),
+    ("Разом Kč/міс", "total", 13), ("При заїзді Kč", "move_in", 13), ("Тип", "kind", 12), ("m²", "area", 6),
+    ("Район", "place", 26), ("Вдвох", "two", 13), ("Чому «вдвох»", "two_why", 40), ("Прописка", "registration", 11),
+    ("Меблі", "furnished", 11), ("Вільна з", "available", 12), ("Хто здає", "owner", 11), ("Джерело", "source", 16),
+    ("Контакт", "contact", 18), ("Оголошення", "url", 13), ("Фото", "image", 8), ("Попередження", "warnings", 50),
+    ("Опис", "description", 80),
+]
+WRAP = {"reject", "two_why", "warnings", "description", "place"}
+
+
+def row(l: Listing, status: str, found: str, now: float) -> dict:
+    sig = l.signals
+    return {
+        "ts": now, "found": found, "status": status, "reject": l.reject or "",
+        "score": l.score if not l.reject or l.score else None, "total": l.total,
+        "move_in": sig.get("move_in"), "kind": "кімната" if l.is_room else l.disposition,
+        "area": l.area, "place": sig.get("place") or " / ".join(x for x in (l.quarter, l.district) if x),
+        "two": TWO.get(sig.get("two"), ""), "two_why": sig.get("two_why", ""),
+        "registration": {"yes": "так", "unknown": "невідомо"}.get(sig.get("registration"), ""),
+        "furnished": {"yes": "так", "partial": "частково", "no": "ні"}.get(l.furnished, "не вказано"),
+        "available": l.available_from or "", "owner": {False: "власник", True: "агентство"}.get(l.agency, "невідомо"),
+        "source": l.source, "contact": l.phone or l.contact or "", "url": l.url, "image": l.image or "",
+        "warnings": "; ".join(l.warnings), "description": " ".join((l.description or "").split())[:DESC_CHARS],
+    }
+
+
+def worth_a_look(l: Listing) -> bool:
+    return not any(k in (l.reject or "") for k in HOPELESS)
+
+
+def prune(catalog: dict, now: float) -> dict:
+    return {k: v for k, v in catalog.items() if v["ts"] >= now - KEEP_DAYS * 86400}
+
+
+def _sheet(ws, rows: list[dict]) -> None:
+    ws.append([c[0] for c in COLUMNS])
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E78")
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+    for r, item in enumerate(rows, 2):
+        for c, (_, key, _w) in enumerate(COLUMNS, 1):
+            value = STATUS.get(item.get(key), item.get(key)) if key == "status" else item.get(key)
+            cell = ws.cell(row=r, column=c)
+            cell.alignment = Alignment(vertical="top", wrap_text=key in WRAP)
+            if key in ("url", "image"):
+                if str(value or "").startswith(("https://", "http://")):
+                    cell.value = "відкрити" if key == "url" else "фото"
+                    cell.hyperlink = value
+                    cell.style = "Hyperlink"
+                    cell.alignment = Alignment(vertical="top")
+                continue
+            if isinstance(value, str):
+                cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)
+                cell.data_type = "s"  # текст з чужих оголошень ніколи не виконується як формула
+            else:
+                cell.value = value
+                if key in ("total", "move_in"):
+                    cell.number_format = "#,##0"
+        ws.row_dimensions[r].height = 60
+    for c, (_, _k, width) in enumerate(COLUMNS, 1):
+        ws.column_dimensions[get_column_letter(c)].width = width
+    ws.freeze_panes = "E2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNS))}{max(len(rows) + 1, 2)}"
+
+
+def write(catalog: dict, directory: str, stamp: str) -> str:
+    items = sorted(catalog.values(), key=lambda x: -(x.get("score") or 0))
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Прохідні"
+    _sheet(ws, [x for x in items if x["status"] != "rejected"])
+    _sheet(wb.create_sheet("Перевірити очима"), [x for x in items if x["status"] == "rejected"])
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"zhytlo-{stamp}.xlsx")
+    wb.save(path)
+    return path

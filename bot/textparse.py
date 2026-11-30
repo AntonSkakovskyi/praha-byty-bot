@@ -29,18 +29,58 @@ REG_YES = _rx(
 )
 
 # --- кількість мешканців ---
-TWO_NO = _rx(
-    r"pro (jednu|1) osob", r"(pouze|jen|vyhradne) (pro )?(1|jednoho|jednu)", r"pro jednotlivce",
-    r"for (one|1|a single) person", r"single (person|occupancy)", r"only for one",
-    r"для (одного|одной|1) (человек|чоловік|особ|людин)", r"для однієї особи",
-    r"pro (zenu|slecnu|studentku|divku)", r"(only )?for (a )?(girl|woman|female)",
+_NOT_ALSO_MEN = r"(?!\s*(nebo|ci|i|a|/|or|and)\s*(muz|chlap|par|student|man|men|male|boy))"
+
+# лише для жінок — нам не підходить за жодних умов
+FEMALE_ONLY = _rx(
+    r"\b(pro|1|jednu|jedne|hledame|hledam) +((1|jednu|jedne|pracujici|studujici|nekuracku|nekuracce|slusnou|slusne|mladou|mlade|klidnou|klidne) +){0,3}"
+    r"(zenu|zene|slecnu|slecne|studentku|studentce|divku|divce|damu|dame|holku|holce)\b" + _NOT_ALSO_MEN,
+    r"\bpro (zeny|slecny|studentky|divky|holky)\b" + _NOT_ALSO_MEN,
+    r"\b(pouze|jen|vyhradne) (pro )?(zen|slecn|divk|holk)",
+    r"(only )?for (a )?(girl|woman|female)s?\b" + _NOT_ALSO_MEN, r"\b(female|girls?) only\b",
     r"для (девушк|дівчин|женщин|жінк)", r"для одн(ой|ієї) (девушк|дівчин)",
 )
-TWO_YES = _rx(
-    r"pro (2|dve|dva) (osob|lid)", r"pro par", r"pro dva", r"dvoulůžk|dvoulozk", r"\b2 osoby\b",
-    r"for (2|two) (people|persons)", r"for a couple",
-    r"для (двох|двоих|2)", r"(2|двох|двоих|двое) (человек|людей|осіб|особи)", r"на двоих|на двох",
+
+# написано «на одного» або односпальне ліжко — залежно від площі це відсів або «спробувати домовитися»
+ONE_ONLY = _rx(
+    r"pro (jednu|1) (\w+ ){0,2}osob(u|a)\b",
+    r"\b(pouze|jen|vyhradne) (pro )?(1|jednoho|jednu)\b(?! *(-|az|nebo|/))",
+    r"pro jednotlivce", r"jednoluzkov",
+    r"for (one|1|a single) person", r"single (person|occupancy|room|bed)\b", r"only for one",
+    r"для (одного|одной|1) (человек|чоловік|особ|людин)", r"для однієї (особи|людини)",
+    r"одноместн|одномісн",
 )
+
+# прямо дозволено вдвох
+TWO_YES = _rx(
+    r"pro (2|dve|dva) (\w+ )?(osob|lid)", r"pro (par|paru|pary)\b", r"pro dva\b", r"dvouluzkov\w* pokoj",
+    r"\b(nebo|i|az|max\.?|maximalne) 2 osoby\b", r"\b1 *(-|az|nebo|/) *2 (osob|lid)",
+    r"(jednu|jednoho) (az|nebo|ci) (dve|dva)", r"za druhou osobu",
+    r"for (2|two) (people|persons)", r"for a couple",
+    r"для (двох|двоих|2 )", r"(2|двох|двоих|двое) (человек|людей|осіб|особи)", r"на двоих|на двох",
+)
+
+# непрямий натяк: спальних місць на двох
+DOUBLE_BED = _rx(
+    r"manzelsk\w* (postel|luzk)", r"dvouluzkov\w* postel", r"\bdvouluzko\b", r"\b(dve|2x?) (postele|luzka)\b",
+    r"double bed|two beds|(king|queen)[- ]size", r"двуспальн|двоспальн|две кровати|два ліжка",
+)
+
+# готель / гуртожиток — окреме попередження
+HOTEL = _rx(r"na hotelu", r"pokoj\w* (v|na) hotel", r"ubytovn", r"\bhostel", r"общежит|гуртожит|убытовн|убитовн")
+
+_ROOM_AREA_RE = re.compile(fold(
+    r"(?:pokoj|комнат|кімнат|room)[^.;\d]{0,35}?(\d{1,2})(?:[.,]\d+)? *(?:m2|m²|m\b|м2|м²|кв)"), re.I)
+
+
+def room_area(text: str) -> int | None:
+    """Площа саме кімнати з тексту (поле area в кімнатах часто означає всю квартиру)."""
+    for m in _ROOM_AREA_RE.finditer(norm(text)):
+        v = int(m.group(1))
+        if 5 <= v <= 45:
+            return v
+    return None
+
 
 # --- тільки для чехів / без іноземців ---
 FOREIGN_NO = _rx(

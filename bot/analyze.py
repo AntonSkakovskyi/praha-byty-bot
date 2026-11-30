@@ -1,10 +1,52 @@
 """Фільтрація та оцінка оголошень за шкалою з проєкту (0–100)."""
 from __future__ import annotations
 
+from datetime import date
+
 from . import locality, textparse as tp
 from .models import Listing
 
 ROOM_LIKE = {"pokoj"}
+# тут платежі — окреме структуроване поле, яке НЕ входить в оренду
+SEPARATE_FEES_SOURCES = {"bezrealitky", "ulovdomov"}
+BIG_ROOM_M2, SMALL_ROOM_M2 = 18, 14
+BIG_FLAT_M2, SMALL_FLAT_M2 = 28, 22
+
+
+def capacity(l: Listing, text: str) -> tuple[str, str]:
+    """Чи підійде на двох: yes / likely / unknown / doubtful / negotiate / no + пояснення."""
+    if tp.find(tp.FEMALE_ONLY, text):
+        return "no", "лише для жінки"
+    two, one, bed2 = tp.find(tp.TWO_YES, text), tp.find(tp.ONE_ONLY, text), tp.find(tp.DOUBLE_BED, text)
+    if two:
+        return "yes", "в оголошенні прямо дозволено вдвох"
+
+    area = None
+    if l.is_room:
+        area = tp.room_area(text)
+        if area is None and l.area and l.area <= 30:  # більше — майже напевно площа всієї квартири
+            area = int(l.area)
+        big, small, what = BIG_ROOM_M2, SMALL_ROOM_M2, "кімната"
+    else:
+        area = int(l.area) if l.area else None
+        big, small, what = BIG_FLAT_M2, SMALL_FLAT_M2, "житло"
+    size = f"{what} {area} m²" if area else ""
+
+    if one:
+        if bed2 or (area and area >= big):
+            why = "є двоспальне ліжко / два ліжка" if bed2 else size
+            return "negotiate", f"пише «на одного» або односпальне ліжко, але {why} — можна спробувати домовитися"
+        return "no", "лише для однієї особи" + (f" ({size})" if size else "")
+    if bed2:
+        return "likely", "є двоспальне ліжко / два ліжка"
+    if area and area < small:
+        return "doubtful", f"{size} — для двох замало"
+    if not l.is_room:
+        if l.disposition.startswith(("2+", "3+")):
+            return "likely", f"квартира {l.disposition}"
+        if area and area >= big:
+            return "likely", f"окреме житло {area} m²"
+    return "unknown", (size + ", про двох нічого" if size else "площа кімнати невідома, про двох нічого")
 
 
 def _text(l: Listing) -> str:
@@ -48,7 +90,11 @@ def compute_total(l: Listing, cfg: dict) -> None:
         return
     parts = [f"оренда {l.rent:,}".replace(",", " ")]
     total = l.rent
-    if l.all_inclusive:
+    if l.all_inclusive and l.fees and l.source in SEPARATE_FEES_SOURCES:
+        total += l.fees
+        parts.append(f"платежі {l.fees:,}".replace(",", " "))
+        l.warnings.append("у тексті «все включено» — уточни, чи це вже повна сума")
+    elif l.all_inclusive:
         parts = [f"{l.rent:,} усе включено".replace(",", " ")]
     else:
         if l.fees is not None and l.fees > 0:
@@ -74,6 +120,10 @@ def score(l: Listing, cfg: dict) -> None:
     b, s = cfg["budget"], cfg["search"]
     text = _text(l)
     sig = l.signals
+    for field in ("rent", "fees", "deposit", "commission"):  # деякі API віддають 10500.0
+        v = getattr(l, field)
+        if v is not None:
+            setattr(l, field, int(v))
 
     # --- жорсткі відсіви ---
     if tp.find(tp.DEMAND, l.description or l.title):
@@ -117,15 +167,14 @@ def score(l: Listing, cfg: dict) -> None:
         l.reject = "прописка не згадується"
         return
 
-    if tp.find(tp.TWO_NO, text):
-        l.reject = "лише для однієї особи / лише для жінки"
+    two, two_why = capacity(l, text)
+    sig["two"], sig["two_why"] = two, two_why
+    if two == "no":
+        l.reject = two_why
         return
-    sig["two"] = "yes" if tp.find(tp.TWO_YES, text) else "unknown"
-    if s.get("two_people") == "mentioned" and sig["two"] != "yes":
+    if s.get("two_people") == "mentioned" and two != "yes":
         l.reject = "не написано, що можна вдвох"
         return
-    if l.is_room and sig["two"] == "unknown":
-        l.warnings.append("кімната: уточнити, чи можна вдвох")
 
     if l.available_from and l.available_from > s["move_in_latest"]:
         l.reject = f"вільна лише з {l.available_from}"
@@ -195,7 +244,36 @@ def score(l: Listing, cfg: dict) -> None:
     wsum = sum(w.values()) or 1
     raw = (w["price"] * f_price + w["owner"] * f_owner + w["location"] * f_loc
            + w["furniture"] * f_furn + w["deposit"] * f_dep)
-    l.score = int(round(raw * 100 / wsum))
+    base = int(round(raw * 100 / wsum))
+    sig["breakdown"] = {
+        k: round(w[k] * f * 100 / wsum, 1) for k, f in
+        (("price", f_price), ("owner", f_owner), ("location", f_loc), ("furniture", f_furn), ("deposit", f_dep))
+    }
+    penalties = []
+    pen = cfg["two_penalty"]
+    hotel = tp.find(tp.HOTEL, text)  # «квартира» в готелі — по суті кімната
+    key = sig["two"] if sig["two"] != "unknown" else ("unknown_room" if l.is_room or hotel else "unknown_flat")
+    if pen.get(key):
+        penalties.append((pen[key], f"вдвох: {sig['two_why']}"))
+
+    deadline = s.get("move_in_deadline")
+    if deadline and l.available_from and l.available_from > deadline:
+        gap = (date.fromisoformat(l.available_from) - date.fromisoformat(deadline)).days
+        penalties.append((s.get("late_move_penalty", 0),
+                          f"вільна на {gap} дн. пізніше, ніж треба виїхати ({deadline[8:10]}.{deadline[5:7]})"))
+    if l.available_from:
+        try:
+            if (date.today() - date.fromisoformat(l.available_from)).days > 60:
+                l.warnings.append("дата заїзду давно минула — перепитай, чи оголошення актуальне")
+        except ValueError:
+            pass
+    if hotel:
+        l.warnings.append("схоже на готель / гуртожиток — перевір умови, договір і прописку")
+
+    sig["penalties"] = penalties
+    for points, why in penalties:
+        l.warnings.append(f"−{points} б.: {why}" if points else why)
+    l.score = max(0, base - sum(x for x, _ in penalties))
 
     # скільки треба заплатити при заїзді: перший місяць + застава + комісія
     paid_commission = l.commission or (l.rent if l.agency else 0)

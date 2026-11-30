@@ -36,8 +36,8 @@ def test_registration_signals():
 
 
 def test_two_people_signals():
-    assert tp.find(tp.TWO_NO, "Byt je vhodný pouze pro jednu osobu")
-    assert tp.find(tp.TWO_NO, "Кімната для дівчини")
+    assert tp.find(tp.ONE_ONLY, "Byt je vhodný pouze pro jednu osobu")
+    assert tp.find(tp.FEMALE_ONLY, "Кімната для дівчини")
     assert tp.find(tp.TWO_YES, "vhodné pro pár nebo 2 osoby")
     assert tp.find(tp.TWO_YES, "для двох людей")
 
@@ -95,7 +95,7 @@ def test_reject_too_expensive():
 
 def test_over_budget_only_if_exceptional():
     l = L(disposition="1+kk", rent=18500, fees=2500, energy_included=True, agency=False, furnished="yes",
-          quarter="Vinohrady", description="Kauci lze rozložit do splátek. Možnost trvalého pobytu.")
+          quarter="Vinohrady", description="Kauci lze rozložit do splátek. Možnost trvalého pobytu. Vhodné pro 2 osoby.")
     analyze.analyze(l, CFG)  # 21 000 разом, але все інше ідеально
     assert l.reject is None and any("над бюджетом" in w for w in l.warnings)
 
@@ -254,3 +254,137 @@ def test_telegram_photo_and_contact():
              '<div class="tgme_widget_message_text">Сдается 1+1 на Смихове, 16 000 Kč все включено. Пишите @Ivan_Praha</div></div>')
     (l,) = telegram.parse_channel(html_, "arendapraga")
     assert l.image == "https://cdn.telesco.pe/file/abc.jpg" and l.contact == "@Ivan_Praha"
+
+
+# ---------- реальні оголошення з першого запуску (30.11.2026) ----------
+def room(desc, **kw):
+    base = dict(disposition="pokoj", is_room=True, rent=10000, fees=2000, agency=False, furnished="yes",
+                quarter="Vinohrady", district="Praha 2", description=desc)
+    base.update(kw)
+    return analyze.analyze(L(**base), CFG)
+
+
+def test_student_of_any_gender_ok():
+    assert not tp.find(tp.FEMALE_ONLY, "Pokoj pro studentku nebo studenta")
+
+
+def test_female_only_dative_rejected():
+    l = room("K nájmu nabízíme pokoj v bytě 1 pracující ženě bez zvířat, zařízeno", quarter="Karlín", area=64)
+    assert l.reject == "лише для жінки"
+
+
+def test_flatmates_and_both_genders_not_female_only():
+    for d in ("Byt sdílíte se dvěma spolubydlícími (1 žena a 1 muž).", "Pokoj pro ženu nebo muže."):
+        assert room(d).reject is None, d
+
+
+def test_small_for_one_person_rejected():
+    l = analyze.analyze(L(disposition="1+kk", area=20, rent=10000, fees=3900, all_inclusive=True, agency=False,
+                          quarter="Žižkov", description="Pro 1 nenáročnou osobu, cena 13900 Kč je komplet všechno."), CFG)
+    assert l.reject and "однієї" in l.reject
+
+
+def test_big_single_room_is_negotiable():
+    l = room("Jednolůžkový pokoj s balkonem, zařízený.", area=18, rent=13900, fees=3000)
+    assert l.reject is None and l.signals["two"] == "negotiate"
+    assert any("домовитися" in w for w in l.warnings)
+
+
+def test_room_area_from_text_beats_flat_area():
+    l = room("Nabízím světlý pokoj o rozloze 12m2 ve zvýšeném přízemí.", area=64)
+    assert l.signals["two"] == "doubtful"
+    assert tp.room_area("Samostatný pokoj cca 20 m² – Praha 9") == 20
+    assert tp.room_area("Pokoj v bytě 3+1 o 80 m2") is None
+
+
+def test_unknown_room_ranks_below_confirmed_for_two():
+    unknown = room("Zařízený pokoj ve sdíleném bytě.")
+    confirmed = room("Pokoj pro pár nebo 2 osoby.")
+    double = room("Pokoj s manželskou postelí.")
+    assert confirmed.score > double.score > unknown.score
+    assert confirmed.score - unknown.score == CFG["two_penalty"]["unknown_room"]
+
+
+def test_parking_is_not_couple():
+    assert not tp.find(tp.TWO_YES, "Vhodné i pro parkování")
+
+
+def test_all_inclusive_keeps_separate_fees():
+    # Prosek: оренда 14 000 + платежі 2 000, в описі «16 000 Kč včetně služeb a energií»
+    l = room("16 000 Kč měsíčně včetně služeb a energií", rent=14000, fees=2000, all_inclusive=False,
+             quarter="Prosek", district="Praha 9")
+    assert l.total == 16000
+
+
+def test_late_move_in_penalised_and_float_rent():
+    late = room("Zařízený pokoj.", available_from="2026-12-31", rent=10500.0)
+    ok = room("Zařízený pokoj.", available_from="2026-12-05", rent=10500.0)
+    assert ok.score - late.score == CFG["search"]["late_move_penalty"]
+    assert late.rent == 10500 and ".0" not in late.total_note
+
+
+def test_overflow_queued_and_unchecked_not_lost(monkeypatch, tmp_path, capsys):
+    from bot import main, runlog, store
+    from bot.sources import sreality, ulovdomov
+
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
+    cfg, _ = config.load("config.yaml")
+    cfg["notify"].update(first_run_top=2, max_per_run=2, max_details_per_run=3)
+    monkeypatch.setattr(config, "load", lambda: (cfg, []))
+    monkeypatch.setattr(main.http, "polite_pause", lambda *a: None)
+
+    def mk(i, source):
+        return L(id=f"{source}:{i}", source=source, disposition="1+kk", rent=12000 + i * 10, fees=2000,
+                 area=30 + i, agency=False, quarter="Žižkov", district="Praha 3")
+
+    monkeypatch.setattr(sreality, "fetch", lambda m: [mk(i, "sreality") for i in range(5)])
+    monkeypatch.setattr(sreality, "detail", lambda l: l)
+    for mod in (bezrealitky, ulovdomov, bazos):
+        monkeypatch.setattr(mod, "fetch", lambda m: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+
+    def run_once():
+        main.run()
+        return sum(x.startswith("[кнопка:") for x in capsys.readouterr().out.splitlines())
+
+    # база: 3 перевірені одразу (2 в чат, 1 в таблицю), ще 2 наступним запуском; нічого не губиться
+    assert [run_once(), run_once(), run_once()] == [2, 2, 0]
+    assert store.load()["queue"] == [] and len(store.load()["catalog"]) == 5
+
+    # після бази: 3 нових при ліміті 2 — третє чекає в черзі
+    monkeypatch.setattr(sreality, "fetch", lambda m: [mk(i, "sreality") for i in range(8)])
+    assert [run_once(), run_once(), run_once()] == [2, 1, 0]
+    assert store.load()["queue"] == []
+    reports = sorted((tmp_path / "logs").glob("run-*.md"))
+    assert reports and "## Прохідні варіанти" in reports[0].read_text(encoding="utf-8")
+
+
+def test_table_keeps_weak_matches_and_is_formula_safe(monkeypatch, tmp_path, capsys):
+    from openpyxl import load_workbook
+    from bot import main, runlog, store
+    from bot.sources import sreality, ulovdomov
+
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(main.http, "polite_pause", lambda *a: None)
+    base = dict(disposition="pokoj", is_room=True, rent=10000, fees=2000, agency=False, furnished="yes",
+                quarter="Vinohrady", district="Praha 2")
+    strong = L(id="bezrealitky:1", description="Pokoj pro pár.", **base)
+    weak = L(id="bezrealitky:2", area=12, url="https://example.com/2",
+             description='=HYPERLINK("http://evil","x") pokoj\x07', **{**base, "rent": 11000, "furnished": None})
+    border = L(id="bezrealitky:3", area=12, description="Pokoj pouze pro jednu osobu.", **{**base, "rent": 9000})
+    female = L(id="bezrealitky:4", description="Pokoj pro slečnu.", **{**base, "rent": 8000})
+    monkeypatch.setattr(bezrealitky, "fetch", lambda m: [strong, weak, border, female])
+    for mod in (sreality, ulovdomov, bazos):
+        monkeypatch.setattr(mod, "fetch", lambda m: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+
+    main.run()
+    assert capsys.readouterr().out.count("[кнопка:") == 1  # у чат лише сильний
+    (path,) = (tmp_path / "logs").glob("zhytlo-*.xlsx")
+    wb = load_workbook(path)
+    ok, look = wb["Прохідні"], wb["Перевірити очима"]
+    assert ok.max_row == 3 and look.max_row == 2  # «для жінки» в таблицю не йде
+    assert {ok.cell(r, 2).value for r in (2, 3)} == {"надіслано в TG", "лише в таблиці"}
+    assert all(c.data_type != "f" for ws in wb for line in ws.iter_rows() for c in line)
