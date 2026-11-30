@@ -11,10 +11,12 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from . import dedupe
 from .models import Listing
 
 KEEP_DAYS = 14
 DESC_CHARS = 1000
+TEXT_CHARS = 3000  # довший текст зберігаємо лише для пошуку копій
 
 STATUS = {"sent": "надіслано в TG", "queued": "у черзі в TG", "table": "лише в таблиці", "rejected": "відсіяно"}
 TWO = {"yes": "так", "likely": "схоже, так", "unknown": "невідомо", "doubtful": "сумнівно",
@@ -26,13 +28,14 @@ HOPELESS = ("лише для жінки", "шукаю", "не здають ін�
 # (заголовок, ключ, ширина)
 COLUMNS = [
     ("Знайдено", "found", 16), ("Статус", "status", 16), ("Причина відсіву", "reject", 30), ("Бал", "score", 6),
+    ("Увага з копій", "copy_notes", 45),
     ("Разом Kč/міс", "total", 13), ("При заїзді Kč", "move_in", 13), ("Тип", "kind", 12), ("m²", "area", 6),
     ("Район", "place", 26), ("Вдвох", "two", 13), ("Чому «вдвох»", "two_why", 40), ("Прописка", "registration", 11),
     ("Меблі", "furnished", 11), ("Вільна з", "available", 12), ("Хто здає", "owner", 11), ("Джерело", "source", 16),
     ("Контакт", "contact", 18), ("Оголошення", "url", 13), ("Фото", "image", 8), ("Попередження", "warnings", 50),
-    ("Опис", "description", 80),
+    ("Опис", "description", 80), ("Копії тієї самої квартири", "copies", 70),
 ]
-WRAP = {"reject", "two_why", "warnings", "description", "place"}
+WRAP = {"reject", "two_why", "warnings", "description", "place", "copy_notes", "copies"}
 
 
 def row(l: Listing, status: str, found: str, now: float) -> dict:
@@ -46,6 +49,8 @@ def row(l: Listing, status: str, found: str, now: float) -> dict:
         "registration": {"yes": "так", "unknown": "невідомо"}.get(sig.get("registration"), ""),
         "furnished": {"yes": "так", "partial": "частково", "no": "ні"}.get(l.furnished, "не вказано"),
         "available": l.available_from or "", "owner": {False: "власник", True: "агентство"}.get(l.agency, "невідомо"),
+        "rent": l.rent, "commission": l.commission, "quarter": l.quarter,
+        "text": (l.description or "")[:TEXT_CHARS],
         "source": l.source, "contact": l.phone or l.contact or "", "url": l.url, "image": l.image or "",
         "warnings": "; ".join(l.warnings), "description": " ".join((l.description or "").split())[:DESC_CHARS],
     }
@@ -53,6 +58,27 @@ def row(l: Listing, status: str, found: str, now: float) -> dict:
 
 def worth_a_look(l: Listing) -> bool:
     return not any(k in (l.reject or "") for k in HOPELESS)
+
+
+def merged(catalog: dict, deadline: str = "") -> list[dict]:
+    """Один рядок на квартиру: копії згорнуті в головний, безнадійні відсіяні не показуються."""
+    groups = dedupe.group(catalog, deadline)
+    out = []
+    for head, g in groups.items():
+        item = dict(catalog[head])
+        if item["status"] == "rejected" and any(k in item["reject"] for k in HOPELESS):
+            continue
+        notes = [text for text, _serious in g["notes"]]
+        notes += [dedupe.maybe_note(catalog[k]) for k in g["maybe"]]
+        item["copy_notes"] = "\n".join(notes)
+        item["copies"] = "\n".join(f"{dedupe.source_name(catalog[c]['source'])}: {catalog[c]['url']}"
+                                   for c in g["copies"])
+        out.append(item)
+    return out
+
+
+def visible(item: dict) -> bool:
+    return item["status"] != "rejected" or not any(k in item["reject"] for k in HOPELESS)
 
 
 def prune(catalog: dict, now: float) -> dict:
@@ -91,8 +117,9 @@ def _sheet(ws, rows: list[dict]) -> None:
     ws.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNS))}{max(len(rows) + 1, 2)}"
 
 
-def write(catalog: dict, directory: str, stamp: str) -> str:
-    items = sorted(catalog.values(), key=lambda x: -(x.get("score") or 0))
+def write(rows: list[dict], directory: str, stamp: str) -> str:
+    """rows — результат merged()."""
+    items = sorted(rows, key=lambda x: -(x.get("score") or 0))
     wb = Workbook()
     ws = wb.active
     ws.title = "Прохідні"

@@ -17,6 +17,9 @@ def capacity(l: Listing, text: str) -> tuple[str, str]:
     """Чи підійде на двох: yes / likely / unknown / doubtful / negotiate / no + пояснення."""
     if tp.find(tp.FEMALE_ONLY, text):
         return "no", "лише для жінки"
+    if l.signals.get("two_price"):
+        cheaper, price = l.signals["two_price"]
+        return "yes", f"в оголошенні кілька кімнат: на двох за {price} Kč (дешевша, {cheaper} Kč, — інша)"
     if tp.find(tp.BED_PLACE, text):
         return "doubtful", "здають ліжко / місце в спільній кімнаті — уточни, чи є два місця і яка ціна за двох"
     if tp.find(tp.ONE_OR_PAIR, text):
@@ -78,17 +81,42 @@ def enrich_from_text(l: Listing) -> None:
         l.all_inclusive = True
     if l.energy_included is None and tp.find(tp.ENERGY_SEPARATE, text):
         l.energy_included = False
-    prices = tp.parse_prices(l.description) if l.description else {}
+    denied = tp.find(tp.COMMISSION_DENIED, text)
+    clean = tp.strip_commission_denials(text)
+    prices = tp.parse_prices(tp.strip_commission_denials(l.description)) if l.description else {}
     if l.fees is None and prices.get("fees"):
         l.fees = prices["fees"]
+    if l.fees is None:
+        stated = tp.amount(tp.FEES_STATED, l.description or "")
+        if stated and 500 <= stated <= 12000:
+            l.fees = stated
+    if l.fees and l.fees != l.rent and tp.find(tp.FEES_INCL_ENERGY, l.description or ""):
+        l.energy_included, l.all_inclusive = True, False
     if l.deposit is None and prices.get("deposit"):
         l.deposit = prices["deposit"]
     if l.commission is None and prices.get("commission"):
         l.commission = prices["commission"]
+    rents, phrase = tp.commission_in_rents(text)
+    if rents and not l.commission:
+        l.agency = True  # навіть якщо джерело вважає, що це власник
+        if l.rent:
+            l.commission = int(round(l.rent * rents))
+            l.signals["commission_note"] = phrase
     if not l.phone:
         l.phone = tp.extract_phone(l.description) or tp.extract_phone(l.title)
-    if l.agency is None and tp.find(tp.AGENCY_TXT, text):
+    if l.agency is None and tp.find(tp.AGENCY_TXT, clean):
         l.agency = True
+    if denied and not rents:
+        l.signals["no_commission_said"] = True
+    if not l.available_from:
+        l.available_from = tp.available_from_text(l.description or "")
+    if not l.area and not l.is_room:
+        l.area = tp.flat_area(l.title) or tp.flat_area(l.description)
+    if l.is_room and l.rent and "two_price" not in l.signals:
+        price = tp.amount(tp.ROOM_FOR_TWO_PRICE, l.description or "")
+        if price and l.rent < price <= l.rent * 1.8:
+            l.signals["two_price"] = (l.rent, price)
+            l.rent = price
 
 
 def compute_total(l: Listing, cfg: dict) -> None:
@@ -237,7 +265,9 @@ def score(l: Listing, cfg: dict) -> None:
     else:
         f_owner = 0.0
     if l.commission:
-        l.warnings.append(f"комісія {l.commission:,} Kč".replace(",", " "))
+        said = sig.get("commission_note")
+        note = f" (порахована з тексту: «{said}»)" if said else ""
+        l.warnings.append(f"комісія {l.commission:,} Kč".replace(",", " ") + note)
 
     f_loc = loc_score / 20
     if not in_area:
@@ -300,10 +330,13 @@ def score(l: Listing, cfg: dict) -> None:
     l.score = max(0, base - sum(x for x, _ in penalties))
 
     # скільки треба заплатити при заїзді: перший місяць + застава + комісія
-    paid_commission = l.commission or (l.rent if l.agency else 0)
+    no_commission = bool(sig.get("no_commission_said"))
+    paid_commission = l.commission or (l.rent if l.agency and not no_commission else 0)
     l.signals["move_in"] = l.total + (l.deposit or l.rent) + paid_commission
     l.signals["move_in_note"] = "застава не вказана, рахую 1 оренду" if not l.deposit else ""
-    if l.agency and not l.commission:
+    if l.agency and not l.commission and no_commission:
+        l.warnings.append("агентство, але пишуть «без комісії» — перепитай; у суму при заїзді комісію не включено")
+    elif l.agency and not l.commission:
         rent_txt = f"{l.rent:,}".replace(",", " ")
         l.warnings.append(f"агентство: комісія не вказана, зазвичай ~1 оренда ({rent_txt} Kč)")
     if b.get("max_move_in") and l.signals["move_in"] > b["max_move_in"]:

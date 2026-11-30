@@ -56,6 +56,7 @@ class RunLog:
         self.rejected: list[Listing] = []
         self.other: list[tuple[Listing, str]] = []
         self.errors: list[str] = []
+        self.copies: list[tuple[Listing, str]] = []  # (копія, посилання на головне)
 
     def render(self) -> str:
         out = [f"# Звіт запуску — {self.started:%d.%m.%Y %H:%M} ({self.started.tzname()})", ""]
@@ -63,9 +64,10 @@ class RunLog:
         out += [f"| {k} | {v} |" for k, v in self.sources.items() if not k.startswith("_")]
         count = Counter(s for _, s in self.passed)
         out += ["", "## Підсумок", "",
-                f"- Зібрано: {self.collected}, з них нових: {self.new}",
+                f"- Зібрано: {self.collected}, з них ще не оброблених ботом: {self.new}"
+                " (це не лише свіжі публікації: тут і черга неперевірених з минулих запусків)",
                 f"- Відсіяно одразу за списком (тип, ціна, агентство): {sum(self.quick.values())}",
-                f"- Перевірено детально: {len(self.rejected) + len(self.other) + len(self.passed)}"
+                f"- Перевірено детально: {len(self.rejected) + len(self.other) + len(self.passed) + len(self.copies)}"
                 " (разом із чергою з минулих запусків)",
                 f"- Надіслано: {count['sent']}, у черзі: {count['queued']}, лише в таблиці: {count['table']}",
                 f"- Відсіяно після перевірки: {len(self.rejected)}",
@@ -91,6 +93,9 @@ class RunLog:
                     f"- Опис: {_one_line(l.description, 700) or '—'}"]
         out += ["", f"## Інші відсіяні ({len(rest)})", ""]
         out += [f"- {l.reject} · {_one_line(l.title, 80)} · {l.url}" for l in rest]
+        if self.copies:
+            out += ["", f"## Копії вже врахованих квартир ({len(self.copies)})", ""]
+            out += [f"- {l.url} → копія {head}" for l, head in self.copies]
         if self.other:
             out += ["", "## Дублі, зняті оголошення та помилки відкриття", ""]
             out += [f"- {why} · {l.url}" for l, why in self.other]
@@ -116,6 +121,7 @@ class RunLog:
                 f" · вільна з: {l.available_from or 'не вказано'}",
                 f"- Бали: {parts}. Штрафи: {pens}",
                 f"- Попередження: {'; '.join(l.warnings) or 'немає'}",
+                f"- Увага з копій: {'; '.join(sig.get('copy_notes') or []) or 'немає'}",
                 f"- Контакт: {l.phone or l.contact or 'на сайті'}",
                 f"- Посилання: {l.url}",
                 f"- Фото: {l.image or '—'}",

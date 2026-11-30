@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from .locality import fold
 
@@ -84,6 +85,98 @@ FEES_PER_PERSON = _rx(r"(?:sluzby|poplatky|zalohy)[^0-9]{0,20}?(\d[ .]?\d{3}|\d{
 
 STUDENTS_ONLY = _rx(r"potvrzeni o studiu", r"(pouze|jen|vyhradne) (pro )?studenty(?! (a|i|nebo) )")
 PREFER_LOCALS = _rx(r"preferujeme (pouze )?(cechy|cechy a slovaky|ceske)")
+
+
+# --- платежі, вказані словами ---
+FEES_STATED = _rx(
+    r"(?:poplatky|sluzby|zalohy)(?: na \w+(?: a \w+)?)?(?: (?:vcetne|vc\.?) \w+(?: a \w+)?)?(?: jsou| cini| ve vysi| je| ?:)+ *"
+    r"(\d{1,2}[ .]?\d{3}|\d{3,4})(?![0-9])",
+)
+# платежі (окремо від оренди) вже містять електрику / енергії
+FEES_INCL_ENERGY = _rx(
+    r"(poplatk\w*|popl\.|zaloh\w*|sluzb\w*)( jsou| je)? (vcetne|vc\.?) (zaloh na )?(elektri|energi)",
+    r"poplatk\w* jsou souctem[^.]{0,60}(elektri|energi)",
+)
+
+# --- в одному оголошенні кілька кімнат: ціна саме тієї, що на двох ---
+_NOT_DEPOSIT_GAP = r"(?:(?!kauc|jistot|deposit|pokoj pro)[^|]){0,50}?"
+ROOM_FOR_TWO_PRICE = _rx(
+    r"(?:dvouluzkov|dvojluzkov)\w* pokoj" + _NOT_DEPOSIT_GAP + r"(?<![0-9])(\d{2}[ .]?\d{3}) ?(?:kc|,-)",
+    r"pokoj pro (?:dvojici|par\b|dva\b|2 osoby|dve osoby)" + _NOT_DEPOSIT_GAP + r"(?<![0-9])(\d{2}[ .]?\d{3}) ?(?:kc|,-)",
+)
+
+# --- комісія ---
+# «без комісії», «RK nevolat»: ці фрази не повинні робити з власника агентство
+COMMISSION_DENIED = _rx(
+    r"(bez|zadn\w+|neplatite|nehradite|neuctujeme|neuctuji) +(zadn\w+ +)?(provize|provizi)( +(rk|realitni\w*( kancelar\w*)?))?"
+    r"(?! +(pro|od) +(majitel|pronajimatel|vlastnik))",
+    r"(provize|provizi)( rk)? +(neplati\w*|nehradi\w*|neuctuj\w*)",
+    r"no (agency )?(commission|fee)\b", r"without commission", r"без (комисси|комісі)\w*",
+)
+_AGENCY_NOT_WELCOME = _rx(
+    r"(rk|realitni kancelar\w*|realitk\w*)[^.!?]{0,20}(nevolat|nevolejte|nepsat|nepiste|ne volat)",
+    r"(nevolat|nevolejte|ne volat|nepiste) +(prosim +)?(rk\b|realit\w*)", r"bez (rk\b|realitk\w*|realitni kancelar\w*)",
+)
+_GAP = r"(?:(?!kauc|jistot|deposit|залог|депозит|кауц|застав)[^.!?;0-9]){0,70}?"
+_RENT_WORD = r"(?: )*(?:x )?(?:mesicni\w* |cisteho |hrubeho )?(?:najm|najem|month\w* (?:of )?rent|rent|аренд|оренд|месяч|місяч)\w*"
+_COMMISSION_IN_RENTS = re.compile(
+    fold(r"(?:provize|provizi|odmena rk|odmena za zprostredkovani|commission|комисси|комісі)") + _GAP
+    + r"(?<![0-9])(?P<n>" + fold(r"jeden a pul|jednoho a pul|1[.,]5|poloviny|polovina|50 ?%|100 ?%|jednoho|jeden|jedno|one|одного|один|одна|dvou|two|1|2")
+    + r")" + fold(_RENT_WORD) + r"(?P<vat> *\(?(?:\+|plus) *(?:\d{2} ?% *)?dph)?",
+    re.I,
+)
+_RENTS = {fold(k): v for k, v in {
+    "jeden a pul": 1.5, "jednoho a pul": 1.5, "1,5": 1.5, "1.5": 1.5, "poloviny": 0.5, "polovina": 0.5,
+    "50%": 0.5, "50 %": 0.5, "dvou": 2, "two": 2, "2": 2}.items()}
+
+
+def strip_commission_denials(text: str) -> str:
+    return _AGENCY_NOT_WELCOME.sub(" ", COMMISSION_DENIED.sub(" ", norm(text)))
+
+
+def commission_in_rents(text: str) -> tuple[float, str]:
+    """«Provize ve výši jednoho nájmu + DPH» -> (1.21, фраза). Без суми в тексті інакше її не видно."""
+    m = _COMMISSION_IN_RENTS.search(strip_commission_denials(text))
+    if not m:
+        return 0.0, ""
+    months = _RENTS.get(m.group("n").strip(), 1.0)
+    return months * (1.21 if m.group("vat") else 1.0), m.group(0).strip()
+
+
+# --- дата заїзду словами ---
+_MONTHS = ["ledna", "unora", "brezna", "dubna", "kvetna", "cervna", "cervence", "srpna", "zari", "rijna",
+           "listopadu", "prosince"]
+_FROM = r"(?:voln[yaeo]\w*|k nastehovani|nastehovani(?: je)?(?: mozne)?)(?: je)?(?: mozne)? od "
+_FROM_WORD = re.compile(_FROM + r"(?:(\d{1,2})\. ?)?(" + "|".join(_MONTHS) + r")\b(?: (20\d\d))?")
+_FROM_NUM = re.compile(_FROM + r"(\d{1,2})\. ?(\d{1,2})\.(?: ?(20\d\d))?")
+
+
+def available_from_text(text: str, today: date | None = None) -> str | None:
+    today = today or date.today()
+    t = norm(text)
+    m = _FROM_WORD.search(t)
+    if m:
+        day, month, year = int(m.group(1) or 1), _MONTHS.index(m.group(2)) + 1, m.group(3)
+    else:
+        m = _FROM_NUM.search(t)
+        if not m:
+            return None
+        day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
+    try:
+        d = date(int(year or today.year), month, day)
+        if not year and (today - d).days > 60:  # «od ledna» восени — це вже наступний рік
+            d = d.replace(year=d.year + 1)
+    except ValueError:
+        return None
+    return d.isoformat()
+
+
+_AREA_RE = re.compile(r"(?<![0-9.,])(\d{2,3})(?:[.,]\d+)? ?(?:m2|m²)", re.I)
+
+
+def flat_area(text: str) -> int | None:
+    """Площа квартири з тексту, коли окремого поля немає (Bazoš)."""
+    return next((v for v in (int(x) for x in _AREA_RE.findall(text or "")) if 12 <= v <= 150), None)
 
 
 def amount(rx: re.Pattern, text: str) -> int | None:
@@ -177,6 +270,7 @@ NO_DEPOSIT = _rx(r"(bez|nulova) kauc", r"no deposit", r"без (залога|д�
 # --- агентство ---
 AGENCY_TXT = _rx(
     r"\bprovize\b", r"realitni kancelar|\brk\b", r"commission", r"комисси|комісі", r"риелтор|ріелтор|агентств",
+    r"vam zprostredkuje", r"zprostredkujeme (vam )?pronajem", r"dumrealit", r"realitni (makler|spolecnost)",
 )
 
 PER_PERSON = _rx(
@@ -225,7 +319,7 @@ def disposition_from_text(text: str) -> str:
 
 _CTX_DEPOSIT = re.compile(r"kauc|jistot|vratn|deposit|залог|депозит|кауц|застав", re.I)
 _CTX_COMMISSION = re.compile(r"proviz|commission|комисс|коміс|вознагражд|винагород|агентск|агентськ", re.I)
-_CTX_FEES = re.compile(r"poplat|sluzb|energi|zaloh|utilit|bills|платеж|комун|услуг|послуг|енерг|энерг|коммун|сервис", re.I)
+_CTX_FEES = re.compile(r"popl\.|poplat|sluzb|energi|zaloh|utilit|bills|платеж|комун|услуг|послуг|енерг|энерг|коммун|сервис", re.I)
 _CTX_RENT = re.compile(r"cena|najem|najemne|rent|price|ціна|цена|аренда|оренда|стоимость|вартість|/ ?mes|/ ?міс|/ ?мес|month", re.I)
 
 

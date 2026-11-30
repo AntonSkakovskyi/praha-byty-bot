@@ -28,6 +28,34 @@ def _param(p):
     return p.get("value") or ""
 
 
+def _params(raw) -> dict:
+    """Параметри оголошення як {назва: значення}. Сайт віддає список [{name, value}], раніше був словник."""
+    if isinstance(raw, list):
+        return {p["name"]: p.get("value") for p in raw if isinstance(p, dict) and p.get("name")}
+    if isinstance(raw, dict):
+        return {k: _param(v) if isinstance(v, dict) else v for k, v in raw.items()}
+    return {}
+
+
+def _money(v) -> int | None:
+    if isinstance(v, dict):
+        v = v.get("value")
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
+def _furnished(v) -> str | None:
+    s = str(v or "").lower()
+    if not s:
+        return None
+    if "partial" in s or "část" in s:
+        return "partial"
+    if s.startswith(("yes", "ano", "zaří", "vybav")):
+        return "yes"
+    if s.startswith(("no", "ne")):
+        return "no"
+    return None
+
+
 def _find(property_type: str, max_total: int) -> list[Listing]:
     out = []
     for page in range(1, 21):
@@ -79,24 +107,39 @@ def detail(l: Listing) -> Listing | None:
         return l
     if o.get("status") and o["status"] != "ACTIVE":
         return None
-    p = o.get("parameters") or {}
+    return parse_offer(l, o)
+
+
+def parse_offer(l: Listing, o: dict) -> Listing:
+    """Дані зі сторінки оголошення (pageProps.offer.data)."""
+    p = _params(o.get("parameters"))
+    owner = o.get("owner") if isinstance(o.get("owner"), dict) else {}
     l.description = (o.get("description") or "") + "\n" + (o.get("priceNote") or "")
     fee = (o.get("monthlyFeePrice") or {}).get("value")
     if fee is not None:
         l.fees = int(fee)
-    if (o.get("owner") or {}).get("type"):
+    deposit = _money(o.get("depositPrice")) or _money(p.get("priceDeposit"))
+    if deposit:
+        l.deposit = deposit
+    if p.get("priceCommission") is True:
         l.agency = True
-    furn = str(_param(p.get("furnished"))).lower()
-    l.furnished = "partial" if "část" in furn else "yes" if furn.startswith(("ano", "zaří", "vybav")) else "no" if furn.startswith(("ne", "neza")) else None
+        l.commission = _money(p.get("priceCommissionValue")) or l.commission
+    # у owner.type буває назва фірми, яка здає й без комісії, тож сама назва ще не означає агентство
+    company = str(owner.get("type") or "").strip()
+    if company:
+        if re.search(r"realit|\bRK\b", company, re.I):
+            l.agency = True
+        l.warnings.append(f"здає компанія «{company[:60]}» — уточни, чи є додаткові платежі за послуги")
+    l.furnished = _furnished(p.get("furnished"))
     try:
-        l.area = float(_param(p.get("usableArea")) or _param(p.get("floorArea")) or 0) or None
-    except ValueError:
+        l.area = float(p.get("usableArea") or p.get("floorArea") or 0) or None
+    except (TypeError, ValueError):
         pass
     photos = o.get("photos") or []
     if photos:
         l.image = photos[0].get("path") if isinstance(photos[0], dict) else photos[0]
-    l.phone = tp.find_phone_in_json(o.get("owner") or o.get("contact") or {})
-    ready = _param(p.get("readyDate"))
-    if ready and re.match(r"\d{4}-\d{2}-\d{2}", str(ready)):
-        l.available_from = str(ready)[:10]
+    l.phone = tp.find_phone_in_json(owner or o.get("contact") or {}) or tp.extract_phone(str(p.get("contactPhone") or ""))
+    ready = str(p.get("readyDate") or o.get("availableFrom") or "")
+    if re.match(r"\d{4}-\d{2}-\d{2}", ready):
+        l.available_from = ready[:10]
     return l

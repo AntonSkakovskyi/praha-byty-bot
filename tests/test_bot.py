@@ -482,3 +482,192 @@ def test_auto_mode_is_not_manual(monkeypatch, tmp_path):
         monkeypatch.setenv("RUN_MODE", mode)
         main.save_reports(runlog.RunLog(), CFG, {"seen": {}}, False, False, 0, 0.0)
         assert len(docs) == expected, mode
+
+
+# ---------- UlovDomov: parameters тепер список ----------
+def test_ulovdomov_offer_with_parameter_list():
+    from bot.sources import ulovdomov
+    offer = {"status": "ACTIVE", "description": "Byt 1+kk.", "priceNote": None,
+             "monthlyFeePrice": {"value": 5079}, "depositPrice": {"value": 20398},
+             "owner": {"type": "Tvůjsprávce s.r.o", "phone": "+420602000111"},
+             "photos": [{"path": "https://photo.ulovdomov.cz/a"}],
+             "parameters": [{"name": "furnished", "value": "partial"}, {"name": "floorArea", "value": 39},
+                            {"name": "readyDate", "value": "2026-12-01"}, {"name": "priceCommission", "value": False}]}
+    l = ulovdomov.parse_offer(L(source="ulovdomov", agency=False, rent=15319), offer)
+    assert (l.furnished, l.area, l.available_from, l.fees, l.deposit) == ("partial", 39.0, "2026-12-01", 5079, 20398)
+    assert l.agency is False and l.commission is None  # назва фірми сама по собі не робить її агентством
+    assert l.phone and any("Tvůjsprávce" in w for w in l.warnings)
+    offer["parameters"] = [{"name": "priceCommission", "value": True}, {"name": "priceCommissionValue", "value": 15000}]
+    l = ulovdomov.parse_offer(L(source="ulovdomov", agency=False), offer)
+    assert l.agency and l.commission == 15000
+
+
+# ---------- комісія, платежі, ціна за двох, дата словами ----------
+def test_commission_written_in_words_overrides_owner_flag():
+    l = L(disposition="1+kk", area=26, rent=14000, deposit=28000, agency=False, quarter="Jinonice",
+          district="Praha 5", description="Poplatky včetně elektřiny činí 4 099 Kč měsíčně pro dvě osoby a jsou "
+          "zúčtovatelné. Provize za zprostředkování ve výši jednoho nájmu + DPH. Vratná kauce ve výši dvou "
+          "měsíčních nájmů.")
+    analyze.analyze(l, CFG)
+    assert l.agency and l.commission == 16940
+    assert l.total == 18099 and l.signals["move_in"] == 18099 + 28000 + 16940
+
+
+def test_commission_denials_are_not_agency():
+    for text in ("Neplatíte provizi, kauce jeden nájem.", "Bez provize, kauce ve výši jednoho nájmu.",
+                 "Provize RK, vratná kauce ve výši dvou nájmů."):
+        assert tp.commission_in_rents(text)[0] == 0, text
+    for text in ("Nabízím bez provize.", "RK prosím nevolat.", "BEZ PROVIZE RK !"):
+        l = L(source="bazos", disposition="1+kk", rent=15000, agency=None, description=text)
+        analyze.enrich_from_text(l)
+        assert l.agency is None, text
+    l = L(source="bazos", disposition="1+kk", rent=15000, agency=None,
+          description="Dumrealit.cz Vám zprostředkuje pronájem. Byt je volný od ledna k nastěhování.")
+    analyze.enrich_from_text(l)
+    assert l.agency and l.available_from.endswith("-01-01")
+
+
+def test_available_from_words():
+    from datetime import date
+    today = date(2026, 11, 30)
+    assert tp.available_from_text("Byt je volný od ledna.", today) == "2027-01-01"
+    assert tp.available_from_text("K nastěhování od 15. 12.", today) == "2026-12-15"
+    assert tp.available_from_text("Volný od 1. listopadu", today) == "2026-11-01"
+    assert tp.available_from_text("Nájem od ledna zdražuje.", today) is None
+
+
+def test_short_popl_and_fees_with_energy():
+    l = L(source="bazos", disposition="1+1", rent=12000, agency=None, quarter="Kobylisy", district="Praha 8",
+          description="+popl. 5600, pronájem bytu. Uvedené poplatky jsou součtem zúčtovatelných záloh na "
+          "elektřinu i na veškeré domovní služby.")
+    analyze.analyze(l, CFG)
+    assert l.fees == 5600 and l.total == 17600
+
+
+def test_room_for_two_has_its_own_price():
+    l = L(source="sreality", disposition="pokoj", is_room=True, rent=14500, all_inclusive=True, agency=True,
+          quarter="Vršovice", district="Praha 10",
+          description="Velký pokoj pro dvojici s balkonem - (Pokoj č. 1) 18 500 Kč Střední pokoj - (Pokoj č. 2) "
+          "14 500 Kč Ceny jsou včetně poplatků. BEZ PROVIZE RK!")
+    analyze.analyze(l, CFG)
+    assert l.rent == 18500 and l.total == 18500 and l.signals["two"] == "yes"
+    assert l.signals["move_in"] == 2 * 18500  # без вигаданої комісії
+
+
+# ---------- копії однієї квартири ----------
+LONG = ("Nabízím k {} pronájmu moderní vkusně zařízený byt o rozloze dvacet osm metrů v novostavbě cihlového domu "
+        "v prvním patře s prostorným balkonem a výhledem do přírody, ideální pro jednotlivce i pár, kteří hledají "
+        "komfortní bydlení s dobrou dostupností do centra a veškerou občanskou vybaveností v okolí domu.")
+
+
+def _row(source, desc, status="table", **kw):
+    from bot import table
+    base = dict(source=source, url=f"https://{source}.example/{kw.pop('n', 1)}", disposition="1+kk", rent=16000,
+                area=28, quarter="Hostivař", description=desc)
+    base.update(kw)
+    l = L(**base)
+    l.id = l.url
+    l.total = 20000
+    l.reject = base.get("reject")
+    return table.row(l, status, "30.11 10:00", 1.0)
+
+
+def test_copy_from_other_site_keeps_its_warnings():
+    from bot import dedupe, table
+    a = _row("bezrealitky", LONG.format("dlouhodobému"), "sent", agency=False)
+    b = _row("sreality", LONG.format("krátkodobému"), "rejected", available_from="2027-01-01")
+    b["reject"] = "короткострокова оренда («kratkodob»)"
+    catalog = {a["url"]: a, b["url"]: b}
+    (item,) = table.merged(catalog, "2026-12-22")
+    assert item["url"] == a["url"] and b["url"] in item["copies"]
+    assert "короткострокова" in item["copy_notes"] and "01.01.2027" in item["copy_notes"]
+    assert len(dedupe.group(catalog)) == 1
+
+
+def test_similar_units_are_not_merged():
+    from bot import dedupe
+    a = _row("bezrealitky", LONG.format("dlouhodobému"), n=1, area=27)
+    b = _row("bezrealitky", LONG.format("dlouhodobému"), n=2, area=25)
+    groups = dedupe.group({a["url"]: a, b["url"]: b})
+    assert len(groups) == 2 and any(g["maybe"] for g in groups.values())  # лише позначка «можливо»
+
+
+def test_rewritten_text_same_rent_area_quarter_is_copy():
+    from bot import dedupe
+    a = _row("sreality", "Byt tři minuty od metra.", area=34)
+    b = _row("bazos", "Pronajmu byt u metra.", area=34)
+    assert len(dedupe.group({a["url"]: a, b["url"]: b})) == 1
+
+
+def test_later_copy_of_sent_flat_not_resent_but_announced(monkeypatch, tmp_path, capsys):
+    from bot import main, runlog, store
+    from bot.sources import sreality, ulovdomov
+
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(main.http, "polite_pause", lambda *a: None)
+    base = dict(disposition="1+kk", rent=15000, fees=2000, area=28, furnished="yes",
+                quarter="Vinohrady", district="Praha 2")
+    first = L(id="bezrealitky:1", url="https://example.com/a", agency=False,
+              description=LONG.format("dlouhodobému"), **base)
+    copy = L(id="sreality:2", source="sreality", url="https://example.com/b", agency=True, commission=18150,
+             description=LONG.format("dlouhodobému"), **base)
+    monkeypatch.setattr(bezrealitky, "fetch", lambda m: [first])
+    monkeypatch.setattr(sreality, "fetch", lambda m: [])
+    monkeypatch.setattr(sreality, "detail", lambda l: l)
+    for mod in (ulovdomov, bazos):
+        monkeypatch.setattr(mod, "fetch", lambda m: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+    main.run()
+    assert capsys.readouterr().out.count("[кнопка:") == 1
+
+    monkeypatch.setattr(sreality, "fetch", lambda m: [copy])
+    main.run()
+    out = capsys.readouterr().out
+    assert "[кнопка:" not in out
+    assert "копії вже надісланих" in out and "комісія 18 150" in out and "https://example.com/a" in out
+    main.run()
+    assert "копії вже надісланих" not in capsys.readouterr().out  # попередження лише один раз
+
+
+def test_broken_source_does_not_eat_the_limit(monkeypatch, tmp_path, capsys):
+    from bot import main, runlog, store
+    from bot.sources import sreality, ulovdomov
+
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(main.http, "polite_pause", lambda *a: None)
+    cfg, _ = config.load("config.yaml")
+    cfg["notify"]["max_details_per_run"] = 8
+    monkeypatch.setattr(config, "load", lambda: (cfg, []))
+
+    def mk(i, source, rent):
+        return L(id=f"{source}:{i}", url=f"https://example.com/{source}/{i}", source=source, disposition="1+kk",
+                 rent=rent, fees=2000, area=30 + i % 20, agency=False, quarter="Žižkov", district="Praha 3")
+
+    calls = []
+
+    def boom(l):
+        calls.append(l.id)
+        raise AttributeError("'list' object has no attribute 'get'")
+
+    # зламане джерело дешевше, тож іде першим у черзі на відкриття
+    monkeypatch.setattr(ulovdomov, "fetch", lambda m: [mk(i, "ulovdomov", 11000 + i) for i in range(20)])
+    monkeypatch.setattr(ulovdomov, "detail", boom)
+    monkeypatch.setattr(sreality, "fetch", lambda m: [mk(i, "sreality", 17000 + i * 10) for i in range(3)])
+    monkeypatch.setattr(sreality, "detail", lambda l: l)
+    for mod in (bezrealitky, bazos):
+        monkeypatch.setattr(mod, "fetch", lambda m: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+
+    main.run()
+    out = capsys.readouterr().out
+    state = store.load()
+    assert len(calls) == main.BROKEN_AFTER and sum(k.startswith("sreality") for k in state["seen"]) == 3
+    assert not any(k.startswith("ulovdomov") for k in state["seen"])  # нічого не загублено
+    assert "не вдається відкрити" in out and state["baseline"] is False
+
+    calls.clear()
+    main.run()
+    assert "не вдається відкрити" not in capsys.readouterr().out  # сповіщення один раз
+    assert not set(calls) & {k for k, v in state["failed"].items()}  # спершу ті, що ще не падали

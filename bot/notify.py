@@ -79,7 +79,8 @@ def format_listing(l: Listing, description_chars: int = 200, limit: int = TEXT_L
     lines.append(f"👤 {owner} · {e(SOURCE_NAMES.get(l.source, l.source))}")
     lines.append(phone)
 
-    warns = list(l.warnings)
+    # відмінності з копій — першими, щоб не обрізались у підписі до фото
+    warns = list(sig.get("copy_notes") or []) + list(l.warnings)
     if l.source == "bazos":
         warns.append("Bazoš: перевір власника, без передоплат до перегляду")
     if "unknown" in (sig.get("registration", "unknown"), sig.get("two", "unknown")):
