@@ -388,3 +388,37 @@ def test_table_keeps_weak_matches_and_is_formula_safe(monkeypatch, tmp_path, cap
     assert ok.max_row == 3 and look.max_row == 2  # «для жінки» в таблицю не йде
     assert {ok.cell(r, 2).value for r in (2, 3)} == {"надіслано в TG", "лише в таблиці"}
     assert all(c.data_type != "f" for ws in wb for line in ws.iter_rows() for c in line)
+
+
+# ---------- пропуски, знайдені в чаті після reset 30.11 ----------
+def test_one_or_two_women_is_female_only():
+    d = "Nemovitost představuje praktickou volbu pro jednu nebo dvě ženy."
+    assert room(d, area=16, quarter="Nusle").reject == "лише для жінки"
+    assert room("Vhodné pro jednu nebo dvě osoby.").signals["two"] == "yes"
+
+
+def test_short_term_week_range_rejected():
+    l = room("Сдаётся квартира на 2~3 недели для 1-2 человек в центре Праги")
+    assert l.reject == "короткострокова оренда"
+
+
+def test_room_area_prefers_description_over_title():
+    l = room("Nabízím světlý pokoj o rozloze 12m2.", title="Pronájem pokoje 16 m²", area=16)
+    assert l.signals["two"] == "doubtful"
+
+
+def test_conflicting_one_and_two_is_not_confirmed():
+    l = room("Pokoj pro jednotlivce. Jiný pokoj pro pár.")
+    assert l.signals["two"] == "likely" and "суперечливо" in l.signals["two_why"]
+
+
+def test_confirmed_two_shows_matched_phrase():
+    l = room("Vhodné pro 2 osoby.")
+    assert "«pro 2 osob" in notify.format_listing(l)
+
+
+def test_old_telegram_posts_skipped():
+    post = ('<div class="tgme_widget_message" data-post="a/1"><div class="tgme_widget_message_text">'
+            'Сдается 1+1 на Смихове, 16 000 Kč все включено, долгосрочно</div>'
+            '<time datetime="2026-06-10T10:00:00+00:00"></time></div>')
+    assert telegram.parse_channel(post, "a") == []

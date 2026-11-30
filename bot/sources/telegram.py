@@ -2,11 +2,26 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 
 from bs4 import BeautifulSoup
 
 from .. import http, textparse as tp
 from ..models import Listing
+
+
+MAX_AGE_DAYS = 21
+
+
+def _too_old(msg) -> bool:
+    tag = msg.select_one("time[datetime]")
+    if not tag:
+        return False
+    try:
+        posted = datetime.fromisoformat(tag["datetime"].replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - posted).days > MAX_AGE_DAYS
+    except (ValueError, TypeError):
+        return False
 
 
 def parse_channel(html: str, channel: str) -> list[Listing]:
@@ -15,7 +30,7 @@ def parse_channel(html: str, channel: str) -> list[Listing]:
     for msg in soup.select("div.tgme_widget_message[data-post]"):
         post = msg["data-post"]  # "channel/12345"
         body = msg.select_one(".tgme_widget_message_text")
-        if not body:
+        if not body or _too_old(msg):
             continue
         for br in body.find_all("br"):
             br.replace_with("\n")

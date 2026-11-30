@@ -69,6 +69,8 @@ def format_listing(l: Listing, description_chars: int = 200, limit: int = TEXT_L
         f"🛋 Меблі: {FURN.get(l.furnished, 'не вказано')}",
         f"📝 Прописка: {YES_Q[sig.get('registration', 'unknown')]}   👥 Вдвох: {TWO_Q[sig.get('two', 'unknown')]}",
     ]
+    if sig.get("two") == "yes" and sig.get("two_why"):
+        lines.append(f"     {e(sig['two_why'])}")
     if l.available_from:
         if l.available_from <= date.today().isoformat():
             lines.append("📅 Вільна вже зараз")

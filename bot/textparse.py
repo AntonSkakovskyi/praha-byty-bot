@@ -36,6 +36,8 @@ FEMALE_ONLY = _rx(
     r"\b(pro|1|jednu|jedne|hledame|hledam) +((1|jednu|jedne|pracujici|studujici|nekuracku|nekuracce|slusnou|slusne|mladou|mlade|klidnou|klidne) +){0,3}"
     r"(zenu|zene|slecnu|slecne|studentku|studentce|divku|divce|damu|dame|holku|holce)\b" + _NOT_ALSO_MEN,
     r"\bpro (zeny|slecny|studentky|divky|holky)\b" + _NOT_ALSO_MEN,
+    r"\b(pro|jednu|1) +(jednu +|1 +)?((nebo|az|ci) +|- *)?(dve|2) +(zeny|slecny|studentky|divky|holky)\b" + _NOT_ALSO_MEN,
+    r"для (двух|двоих|двох|1-2) (девуш|девоч|дівчат|дівчин|женщин|жінок)",
     r"\b(pouze|jen|vyhradne) (pro )?(zen|slecn|divk|holk)",
     r"(only )?for (a )?(girl|woman|female)s?\b" + _NOT_ALSO_MEN, r"\b(female|girls?) only\b",
     r"для (девушк|дівчин|женщин|жінк)", r"для одн(ой|ієї) (девушк|дівчин)",
@@ -75,11 +77,8 @@ _ROOM_AREA_RE = re.compile(fold(
 
 def room_area(text: str) -> int | None:
     """Площа саме кімнати з тексту (поле area в кімнатах часто означає всю квартиру)."""
-    for m in _ROOM_AREA_RE.finditer(norm(text)):
-        v = int(m.group(1))
-        if 5 <= v <= 45:
-            return v
-    return None
+    found = [int(m.group(1)) for m in _ROOM_AREA_RE.finditer(norm(text))]
+    return min((v for v in found if 5 <= v <= 45), default=None)
 
 
 # --- тільки для чехів / без іноземців ---
@@ -91,7 +90,8 @@ FOREIGN_NO = _rx(
 # --- короткострокове / попит замість пропозиції ---
 SHORT_TERM = _rx(
     r"kratkodob", r"short[- ]term", r"na (1|2|3|jeden|dva) (mesic|tyd)", r"\bairbnb\b",
-    r"на (\d|один|одну|два|две|дві) (недел|тиж|месяц|місяц)", r"посуточн|подобов",
+    r"на (\d|один|одну|два|две|дві|три|пару) (недел|тиж|месяц|місяц)", r"посуточн|подобов",
+    r"на \d *[-–—~] *\d (недел|тиж|нед\b|месяц|місяц)",
     r"до \d{1,2}\.\d{1,2}\b.{0,20}(временно|тимчасово)",
 )
 DEMAND = _rx(
@@ -160,6 +160,12 @@ def norm(text: str) -> str:
 
 def find(rx: re.Pattern, text: str) -> bool:
     return bool(rx.search(norm(text)))
+
+
+def quote(rx: re.Pattern, text: str) -> str:
+    """Фраза, яка спрацювала (без діакритики), щоб рішення бота можна було перевірити."""
+    m = rx.search(norm(text))
+    return m.group(0).strip() if m else ""
 
 
 def disposition_from_text(text: str) -> str:

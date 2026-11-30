@@ -19,11 +19,14 @@ def capacity(l: Listing, text: str) -> tuple[str, str]:
         return "no", "лише для жінки"
     two, one, bed2 = tp.find(tp.TWO_YES, text), tp.find(tp.ONE_ONLY, text), tp.find(tp.DOUBLE_BED, text)
     if two:
-        return "yes", "в оголошенні прямо дозволено вдвох"
+        said = f"«{tp.quote(tp.TWO_YES, text)}»"
+        if one:
+            return "likely", f"суперечливо: є і {said}, і «{tp.quote(tp.ONE_ONLY, text)}» — перепитай"
+        return "yes", f"в оголошенні: {said}"
 
     area = None
     if l.is_room:
-        area = tp.room_area(text)
+        area = tp.room_area(l.description or "") or tp.room_area(l.title or "")  # в заголовку буває інша цифра
         if area is None and l.area and l.area <= 30:  # більше — майже напевно площа всієї квартири
             area = int(l.area)
         big, small, what = BIG_ROOM_M2, SMALL_ROOM_M2, "кімната"

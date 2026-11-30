@@ -63,7 +63,7 @@ def collect(cfg: dict, state: dict, report: dict) -> tuple[list[Listing], dict]:
             state["errors"][name] = state["errors"].get(name, 0) + 1
             if state["errors"][name] == ERROR_ALERT_AFTER:
                 report.setdefault("_alerts", []).append(f"{name}: {str(e)[:150]}")
-    return items, modules
+    return list({l.id: l for l in items}.values()), modules  # сайт може віддати те саме двічі
 
 
 def quick_reject(l: Listing, cfg: dict) -> str | None:
