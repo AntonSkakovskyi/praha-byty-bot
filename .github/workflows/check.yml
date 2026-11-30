@@ -2,16 +2,17 @@ name: Пошук квартир
 
 on:
   schedule:
-    # кожні 10 хвилин (час UTC; GitHub іноді запускає із затримкою 5–15 хв)
+    # Розклад GitHub ненадійний: запуски можуть запізнюватися або пропадати (див. README,
+    # «Якщо бот не запускається сам»). Хвилини зсунуті з «круглих», бо тоді навантаження менше.
     # для приватного репозиторію постав "*/30 * * * *", щоб вкластися в безкоштовні 2000 хв/міс
-    - cron: "*/10 * * * *"
+    - cron: "4,14,24,34,44,54 * * * *"
   workflow_dispatch:
     inputs:
       mode:
         description: "Що зробити"
         type: choice
         default: check
-        options: [check, test, chat-id, reset]
+        options: [check, test, chat-id, reset, auto]
 
 concurrency:
   group: flat-search
@@ -25,6 +26,7 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       STATE_PATH: state/state.json
+      RUN_MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v4
 
@@ -53,12 +55,12 @@ jobs:
         run: python -m bot.main --chat-id
 
       - name: Перевірити оголошення
-        if: ${{ inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset' }}
+        if: ${{ inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'auto' || inputs.mode == 'reset' }}
         run: python -m bot.main
 
       # повний звіт запуску: Actions → відкрити запуск → внизу «Artifacts»
       - name: Зберегти звіт
-        if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset') }}
+        if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'auto' || inputs.mode == 'reset') }}
         uses: actions/upload-artifact@v4
         with:
           name: log-${{ github.run_number }}-${{ github.run_attempt }}
@@ -67,7 +69,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Зберегти стан
-        if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'reset') }}
+        if: ${{ always() && (inputs.mode == '' || inputs.mode == 'check' || inputs.mode == 'auto' || inputs.mode == 'reset') }}
         uses: actions/cache/save@v4
         with:
           path: state

@@ -17,6 +17,10 @@ def capacity(l: Listing, text: str) -> tuple[str, str]:
     """Чи підійде на двох: yes / likely / unknown / doubtful / negotiate / no + пояснення."""
     if tp.find(tp.FEMALE_ONLY, text):
         return "no", "лише для жінки"
+    if tp.find(tp.BED_PLACE, text):
+        return "doubtful", "здають ліжко / місце в спільній кімнаті — уточни, чи є два місця і яка ціна за двох"
+    if tp.find(tp.ONE_OR_PAIR, text):
+        return "yes", f"в оголошенні: «{tp.quote(tp.ONE_OR_PAIR, text)}»"
     two, one, bed2 = tp.find(tp.TWO_YES, text), tp.find(tp.ONE_ONLY, text), tp.find(tp.DOUBLE_BED, text)
     if two:
         said = f"«{tp.quote(tp.TWO_YES, text)}»"
@@ -115,6 +119,17 @@ def compute_total(l: Listing, cfg: dict) -> None:
     if b.get("internet_estimate"):
         total += b["internet_estimate"]
         parts.append(f"інтернет ~{b['internet_estimate']}")
+    per_person = tp.amount(tp.PRICE_PER_PERSON_FOR_TWO, l.description or "")
+    surcharge = tp.amount(tp.SECOND_SURCHARGE, l.description or "")
+    if per_person and 3000 <= per_person <= 30000:
+        total, parts = 2 * per_person, [f"2 особи × {per_person:,}".replace(",", " ")]
+    elif surcharge and 200 <= surcharge <= 8000:
+        total += surcharge
+        parts.append(f"за другу особу {surcharge:,}".replace(",", " "))
+    else:
+        fee_pp = tp.amount(tp.FEES_PER_PERSON, l.description or "")
+        if fee_pp:
+            l.warnings.append(f"платежі вказані за особу ({fee_pp:,} Kč) — для двох сума може бути більшою".replace(",", " "))
     l.total = int(total)
     l.total_note = " + ".join(parts)
 
@@ -132,8 +147,12 @@ def score(l: Listing, cfg: dict) -> None:
     if tp.find(tp.DEMAND, l.description or l.title):
         l.reject = "це запит «шукаю», а не пропозиція"
         return
-    if tp.find(tp.SHORT_TERM, text):
-        l.reject = "короткострокова оренда"
+    short = tp.short_term_phrase(text)
+    if short:
+        l.reject = f"короткострокова оренда («{short}»)"
+        return
+    if tp.find(tp.STUDENTS_ONLY, text):
+        l.reject = "лише для студентів"
         return
     if tp.find(tp.FOREIGN_NO, text):
         l.reject = "не здають іноземцям"
@@ -270,6 +289,8 @@ def score(l: Listing, cfg: dict) -> None:
                 l.warnings.append("дата заїзду давно минула — перепитай, чи оголошення актуальне")
         except ValueError:
             pass
+    if tp.find(tp.PREFER_LOCALS, text):
+        l.warnings.append("пишуть, що віддають перевагу чехам / словакам")
     if hotel:
         l.warnings.append("схоже на готель / гуртожиток — перевір умови, договір і прописку")
 

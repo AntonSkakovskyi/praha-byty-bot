@@ -399,7 +399,7 @@ def test_one_or_two_women_is_female_only():
 
 def test_short_term_week_range_rejected():
     l = room("Сдаётся квартира на 2~3 недели для 1-2 человек в центре Праги")
-    assert l.reject == "короткострокова оренда"
+    assert l.reject.startswith("короткострокова оренда")
 
 
 def test_room_area_prefers_description_over_title():
@@ -422,3 +422,63 @@ def test_old_telegram_posts_skipped():
             'Сдается 1+1 на Смихове, 16 000 Kč все включено, долгосрочно</div>'
             '<time datetime="2026-06-10T10:00:00+00:00"></time></div>')
     assert telegram.parse_channel(post, "a") == []
+
+
+# ---------- знайдено в звіті першого повного запуску ----------
+def test_foreigners_do_not_call():
+    assert room("Preferujeme Čechy a Slováky. Cizinci a RK prosím nevolat!").reject == "не здають іноземцям"
+    assert room("Jsem přímý majitel. Cizincům dám potvrzení o pobytu.").reject is None
+
+
+def test_no_registration_atelier():
+    l = room("Nebytový prostor, který není určen k přihlášení trvalého či přechodného pobytu.")
+    assert l.reject == "без можливості прописки"
+
+
+def test_individual_or_couple_is_allowed():
+    for d in ("Ideální pro jednotlivce nebo pár.", "Vhodný pro jednotlivce, páry i přátele.",
+              "Idealni bydleni pro jednotlivce ci mlady par.", "Vhodné pro jednu osobu, nebo případně pár."):
+        l = analyze.analyze(L(disposition="1+kk", area=22, rent=14000, fees=2000, agency=False,
+                              quarter="Žižkov", description=d), CFG)
+        assert l.reject is None and l.signals["two"] == "yes", d
+
+
+def test_bed_in_shared_room_goes_to_table():
+    for d in ("8 000 Kč / měs. — lůžko ve třílůžkovém pokoji. 9 500 Kč — lůžko ve dvoulůžkovém pokoji",
+              "Сдам место в комнате для парня. В комнате проживает еще один человек."):
+        l = room(d)
+        assert l.signals["two"] == "doubtful" and l.score < CFG["notify"]["telegram_min_score"], d
+
+
+def test_second_person_changes_total():
+    a = room("Vhodné pro 1 osobu. Příplatek za druhou osobu 1.500,-Kč/měs.", rent=13500, fees=3000, energy_included=True)
+    assert a.total == 18000
+    b = room("Domluvit se na dvojitém obsazení pro dvě osoby na pokoj za příplatek 1000 Kč.", rent=11000, energy_included=True)
+    assert b.total == 14000
+    c = room("apartmán pro 1 osobu - 19 000Kč; apartmán pro 2 osoby 11 000 Kč/osoba.", rent=7000, fees=4000)
+    assert c.total == 22000
+
+
+def test_students_only_rejected():
+    assert room("Podmínkou je doložení potvrzení o studiu.").reject == "лише для студентів"
+    assert room("Pro studenty a pracující.").reject is None
+
+
+def test_airbnb_forbidden_is_not_short_term():
+    for d in ("Byt není vhodný pro krátkodobé pronájmy.", "Žádné Airbnb!", "Airbnb není možné."):
+        assert tp.short_term_phrase(d) == "", d
+    assert tp.short_term_phrase("Krátkodobý pronájem bytu.")
+
+
+def test_auto_mode_is_not_manual(monkeypatch, tmp_path):
+    from bot import main, runlog, store
+    docs = []
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path))
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "s.json"))
+    monkeypatch.setattr(main.notify, "send_document", lambda *a: docs.append(a) or True)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    for mode, expected in (("auto", 0), ("check", 1)):
+        docs.clear()
+        monkeypatch.setenv("RUN_MODE", mode)
+        main.save_reports(runlog.RunLog(), CFG, {"seen": {}}, False, False, 0, 0.0)
+        assert len(docs) == expected, mode

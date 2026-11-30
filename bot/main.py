@@ -261,7 +261,8 @@ def save_reports(log: runlog.RunLog, cfg: dict, state: dict, first_run: bool, dr
                  fresh_rows: int, now: float) -> None:
     """Звіт і таблиця не мають ламати запуск: стан уже збережено."""
     n = cfg["notify"]
-    manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    # mode=auto — запуск за розкладом із зовнішнього сервісу: файли в чат щоразу не шлемо
+    manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" and os.getenv("RUN_MODE") != "auto"
     on_demand = first_run or manual
     # черга неперевірених щойно закінчилась — таблиця вперше повна
     backlog_done = state.get("backlog", False) and not log.not_checked

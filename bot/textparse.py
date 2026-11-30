@@ -13,6 +13,8 @@ def _rx(*parts: str) -> re.Pattern:
 
 # --- прописка / реєстрація адреси ---
 REG_NO = _rx(
+    r"(neni|nejsou) (urcen\w*|mozn\w*|vhodn\w*) k (prihlaseni|nahlaseni|hlaseni) (k )?(trval|prechodn)",
+    r"nelze[^.]{0,40}(trval\w*|prechodn\w*) pobyt", r"(trval\w*|prechodn\w*) pobyt (zde |bohuzel )?(neni mozn|nelze)",
     r"bez (moznosti )?(trvaleho )?(pobytu|prihlaseni|nahlaseni|registrace)",
     r"nelze (se )?(prihlasit|nahlasit|registrovat)", r"(prihlaseni|nahlaseni|trvaly pobyt) (k pobytu )?(neni )?(mozn[eéy]|nelze)",
     r"bez trvaleho", r"no (address )?registration", r"without registration",
@@ -55,12 +57,41 @@ ONE_ONLY = _rx(
 
 # прямо дозволено вдвох
 TWO_YES = _rx(
-    r"pro (2|dve|dva) (\w+ )?(osob|lid)", r"pro (par|paru|pary)\b", r"pro dva\b", r"dvouluzkov\w* pokoj",
+    r"pro (2|dve|dva) (\w+ )?(osob|lid)", r"pro (par|paru|pary)\b", r"pro dva\b", r"(dvouluzkov|dvojluzkov)\w* pokoj",
     r"\b(nebo|i|az|max\.?|maximalne) 2 osoby\b", r"\b1 *(-|az|nebo|/) *2 (osob|lid)",
     r"(jednu|jednoho) (az|nebo|ci) (dve|dva)", r"za druhou osobu",
     r"for (2|two) (people|persons)", r"for a couple",
     r"для (двох|двоих|2 )", r"(2|двох|двоих|двое) (человек|людей|осіб|особи)", r"на двоих|на двох",
 )
+
+# «для одного або пари»: пара прямо дозволена
+ONE_OR_PAIR = _rx(
+    r"(jednotliv\w*|(1|jednu) osobu)[ ,]*(nebo|ci|i|a|/|pripadne|nebo pripadne|popripade)? *(pro )?(mlady |mlade )?(par\b|pary|paru)",
+)
+
+# здають ліжко / місце в спільній кімнаті
+BED_PLACE = _rx(
+    r"luzko ve? (\w+ )?(dvou|dvoj|tri|ctyr|vice)luzkov", r"pronajem (luzek|luzka)\b",
+    r"койко ?-? ?место", r"ліжко ?-? ?місц", r"место в (\w+ )?комнате", r"місце (в|у) (\w+ )?кімнаті",
+)
+
+# ціна залежить від кількості людей
+SECOND_SURCHARGE = _rx(
+    r"(?:za druhou osobu|dvojit\w* obsazeni[^.]{0,60}?priplatek\w*)[^0-9]{0,12}?(\d{1,2}[ .]?\d{3})(?!\d)",
+)
+PRICE_PER_PERSON_FOR_TWO = _rx(r"(?:2 osoby|dve osoby)[^0-9]{0,8}?(\d{1,2}[ .]?\d{3}) ?(?:kc)? ?(?:/|za) ?osob")
+FEES_PER_PERSON = _rx(r"(?:sluzby|poplatky|zalohy)[^0-9]{0,20}?(\d[ .]?\d{3}|\d{3}) ?(?:kc|,-)? ?(?:/|za|na) ?(?:1 )?osob")
+
+STUDENTS_ONLY = _rx(r"potvrzeni o studiu", r"(pouze|jen|vyhradne) (pro )?studenty(?! (a|i|nebo) )")
+PREFER_LOCALS = _rx(r"preferujeme (pouze )?(cechy|cechy a slovaky|ceske)")
+
+
+def amount(rx: re.Pattern, text: str) -> int | None:
+    m = rx.search(norm(text))
+    if not m:
+        return None
+    return int(re.sub(r"\D", "", next(g for g in m.groups() if g)))
+
 
 # непрямий натяк: спальних місць на двох
 DOUBLE_BED = _rx(
@@ -83,6 +114,7 @@ def room_area(text: str) -> int | None:
 
 # --- тільки для чехів / без іноземців ---
 FOREIGN_NO = _rx(
+    r"cizinci[^.!?]{0,25}(nevolat|nevolejte|ne volat|nepsat|nepiste)", r"(nevolat|nevolejte)[^.!?]{0,10}cizinc",
     r"necizinc|ne ?cizinc|bez cizincu|nepronajimam(e)? cizinc", r"(pouze|jen) (pro )?(cechy|cesk[eé] obcan)",
     r"no foreigners", r"(без|не для) (иностранц|іноземц|украинц|українц)",
 )
@@ -94,6 +126,18 @@ SHORT_TERM = _rx(
     r"на \d *[-–—~] *\d (недел|тиж|нед\b|месяц|місяц)",
     r"до \d{1,2}\.\d{1,2}\b.{0,20}(временно|тимчасово)",
 )
+_SHORT_NEGATED = _rx(
+    r"\b(ne|neni|zadn\w+|zakaz\w*|bez|nikoliv|nikoli|nechceme|nepronajim\w*|nejedna se o)\b[^.!?;]{0,40}(kratkodob\w*|airbnb)[^.!?;]*",
+    r"(kratkodob\w*|airbnb)[^.!?;]{0,40}(neni mozn\w*|nelze|zakazan\w*|vyloucen\w*|nikoliv|\bne\b)",
+)
+
+
+def short_term_phrase(text: str) -> str:
+    """Фраза про короткий строк, без урахування заперечень на кшталт «ne pro Airbnb»."""
+    m = SHORT_TERM.search(_SHORT_NEGATED.sub(" ", norm(text)))
+    return m.group(0).strip() if m else ""
+
+
 DEMAND = _rx(
     r"^\s*(#?ищу|#?шукаю|#?шукаємо|#?ищем|hledam|hledame|#?looking for)",
     r"#(ищу|шукаю|hledam|ищем)",
