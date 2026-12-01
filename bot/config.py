@@ -30,7 +30,8 @@ DEFAULTS: dict = {
     "two_penalty": {"likely": 5, "unknown_flat": 7, "unknown_room": 18, "negotiate": 25, "doubtful": 30},
     "weights": {"price": 30, "owner": 20, "location": 20, "furniture": 15, "deposit": 15},
     "notify": {"max_per_run": 30, "first_run_top": 30, "max_details_per_run": 250, "with_photo": True,
-               "description_chars": 200, "send_log": "first_and_manual", "telegram_min_score": 70, "table_every_hours": 12},
+               "description_chars": 200, "send_log": "first_and_manual", "telegram_min_score": 65, "table_every_hours": 12,
+               "few_candidates": 5, "few_candidates_min_score": 50},
     "telegram_channels": ["arendapraga", "sosedi_prague", "arenda_praha"],
     "sources": {"sreality": True, "bezrealitky": True, "ulovdomov": True, "bazos": True, "telegram": True},
 }
@@ -100,6 +101,7 @@ RULES = {
         "description_chars": _int(0, 600), "max_details_per_run": _int(20, 600),
         "send_log": _choice("first_and_manual", "with_new", "off"),
         "telegram_min_score": _int(0, 100), "table_every_hours": _int(0, 168),
+        "few_candidates": _int(0, 30), "few_candidates_min_score": _int(0, 100),
     },
     "sources": {k: _bool for k in DEFAULTS["sources"]},
 }

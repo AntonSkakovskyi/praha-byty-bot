@@ -368,6 +368,9 @@ def test_table_keeps_weak_matches_and_is_formula_safe(monkeypatch, tmp_path, cap
     monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
     monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(main.http, "polite_pause", lambda *a: None)
+    cfg, _ = config.load("config.yaml")
+    cfg["notify"]["few_candidates"] = 0  # тут перевіряємо таблицю, без добору слабших у чат
+    monkeypatch.setattr(config, "load", lambda: (cfg, []))
     base = dict(disposition="pokoj", is_room=True, rent=10000, fees=2000, agency=False, furnished="yes",
                 quarter="Vinohrady", district="Praha 2")
     strong = L(id="bezrealitky:1", description="Pokoj pro pár.", **base)
@@ -671,3 +674,25 @@ def test_broken_source_does_not_eat_the_limit(monkeypatch, tmp_path, capsys):
     main.run()
     assert "не вдається відкрити" not in capsys.readouterr().out  # сповіщення один раз
     assert not set(calls) & {k for k, v in state["failed"].items()}  # спершу ті, що ще не падали
+
+
+# ---------- поріг чату: коли сильних мало, добираємо слабші ----------
+def test_weak_ones_fill_chat_only_when_few_strong():
+    from bot import main
+
+    def ranked(*scores):
+        return [L(id=f"x:{i}", score=v) for i, v in enumerate(scores)]
+
+    n = dict(telegram_min_score=65, few_candidates=5, few_candidates_min_score=50)
+
+    def split(*scores):
+        pool, rest = main.split_for_chat(ranked(*scores), n)
+        return [l.score for l in pool], [l.score for l in rest]
+
+    assert split(84, 65, 64, 60, 55, 52, 50) == ([84, 65, 64, 60, 55], [52, 50])  # добір до п'яти
+    assert split(90, 80, 75, 70, 66, 64) == ([90, 80, 75, 70, 66], [64])  # сильних досить
+    assert split(90, 85, 80, 75, 70, 65, 64) == ([90, 85, 80, 75, 70, 65], [64])
+    assert split(60, 49) == ([60], [49])
+    n["few_candidates"] = 0
+    assert split(64) == ([], [64])
+    assert CFG["notify"]["telegram_min_score"] == 65 and CFG["notify"]["few_candidates"] == 5

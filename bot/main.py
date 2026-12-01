@@ -173,9 +173,7 @@ def run(dry_run: bool = False) -> None:
     n = cfg["notify"]
     everything = sorted(queued + passed, key=lambda x: x.score, reverse=True)
     everything, follow_up = fold_copies(everything, state, log, cfg, now)
-    # слабші прохідні не засмічують чат: вони є в таблиці
-    pool = [l for l in everything if l.score >= n["telegram_min_score"]]
-    table_only = [l for l in everything if l.score < n["telegram_min_score"]]
+    pool, table_only = split_for_chat(everything, n)
     # «база» — те, що вже висіло на сайтах на момент першого запуску; вона перевіряється кілька запусків
     baseline = first_run or state.get("baseline", False)
     if first_run:
@@ -197,7 +195,8 @@ def run(dry_run: bool = False) -> None:
                 lines.append(f"• {k}: {v}")
         lines.append(f"\nПідходить із перевірених: {len(everything)}. Зараз надсилаю {len(to_send)} найкращих.")
         if table_only:
-            lines.append(f"Решта {len(table_only)} — у таблиці (у чат ідуть найкращі, з балом від {n['telegram_min_score']}).")
+            lines.append(f"Решта {len(table_only)} — у таблиці (у чат ідуть найкращі, з балом від "
+                         f"{n['telegram_min_score']}; коли таких мало — і слабші).")
         if log.not_checked:
             lines.append(f"Ще {sum(log.not_checked.values())} оголошень перевірю в наступних запусках "
                          f"(у чат до {BASELINE_PER_RUN} найкращих за запуск, решта в таблиці).")
@@ -242,6 +241,18 @@ def run(dry_run: bool = False) -> None:
     if not dry_run:
         store.save(state)
     save_reports(log, cfg, state, first_run, dry_run, fresh_rows, now)
+
+
+def split_for_chat(ranked: list[Listing], n: dict) -> tuple[list[Listing], list[Listing]]:
+    """Ділить відсортовані за балом прохідні на (у чат, лише в таблицю).
+
+    Слабші не засмічують чат, але коли сильних за запуск мало, найкращі зі слабших теж ідуть у чат.
+    """
+    strong = [l for l in ranked if l.score >= n["telegram_min_score"]]
+    weak = [l for l in ranked if l.score < n["telegram_min_score"]]
+    room = max(0, n["few_candidates"] - len(strong))
+    extra = [l for l in weak if l.score >= n["few_candidates_min_score"]][:room]
+    return strong + extra, [l for l in weak if l not in extra]
 
 
 def fold_copies(everything: list[Listing], state: dict, log: runlog.RunLog, cfg: dict,
