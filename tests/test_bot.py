@@ -758,3 +758,15 @@ def test_owner_seeking_tenant_is_not_demand():
         assert not tp.find(tp.DEMAND, d), d
     assert tp.find(tp.DEMAND, "Hledám byt 1+kk v Praze do 18 000")
     assert tp.find(tp.DEMAND, "Hledáme pronájem bytu pro dva")
+
+
+# ---------- «výhradně / pouze / jen pro jednu osobu» — відсів незалежно від площі ----------
+def test_strictly_one_person_rejected_even_if_big():
+    for d in ("Nabídka bytu je určena výhradně pro jednu osobu.", "Byt pronajmu pouze pro 1 osobu.",
+              "Jen pro jednu nekuřáckou osobu.", "Квартира только для одного человека."):
+        l = analyze.analyze(L(disposition="1+kk", area=40, rent=14000, fees=2000, agency=False,
+                              quarter="Žižkov", description=d + " Manželská postel."), CFG)
+        assert l.reject and "однієї" in l.reject, d
+    soft = room("Pokoj je vhodný pro jednu osobu.", area=20)
+    assert soft.reject is None and soft.signals["two"] == "negotiate"
+    assert room("Pouze pro jednu osobu nebo pár.").signals["two"] == "yes"

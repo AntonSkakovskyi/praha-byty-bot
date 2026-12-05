@@ -30,6 +30,8 @@ def capacity(l: Listing, text: str) -> tuple[str, str]:
         if one:
             return "likely", f"суперечливо: є і {said}, і «{tp.quote(tp.ONE_ONLY, text)}» — перепитай"
         return "yes", f"в оголошенні: {said}"
+    if tp.find(tp.ONE_STRICT, text):
+        return "no", f"лише для однієї особи («{tp.quote(tp.ONE_STRICT, text)}»)"
 
     area = None
     if l.is_room:

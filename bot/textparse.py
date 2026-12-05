@@ -101,6 +101,14 @@ ONE_ONLY = _rx(
     r"одноместн|одномісн",
 )
 
+# прямо й категорично «лише одна особа» — відсів незалежно від площі (на відміну від м'якого «vhodné pro jednu»)
+ONE_STRICT = _rx(
+    r"\b(vyhradne|pouze|jen|vylucne|vyslovne) (pro )?(jednu|1|jednoho|jedine) (\w+ ){0,2}(osob\w*|clovek\w*|najemnik\w*)",
+    r"urcen\w* (vyhradne|pouze|jen|vylucne) pro (jednu|1|jednoho)\b",
+    r"(только|лише|тільки|исключительно|виключно) (для )?(одного|одной|однієї|1) (человек|чоловік|особ|людин)",
+    r"(only|strictly) (for )?(one|1|a single) (person|tenant)",
+)
+
 # прямо дозволено вдвох
 TWO_YES = _rx(
     r"pro (2|dve|dva) (\w+ )?(osob|lid)", r"pro (par|paru|pary)\b", r"pro dva\b", r"(dvouluzkov|dvojluzkov)\w* pokoj",
