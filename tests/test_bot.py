@@ -712,6 +712,7 @@ REG_YES_PHRASES = [
     "Cizincům dám potvrzení o pobytu.", "Dam potvrzeni o pobytu",
     "Nabízíme možnost dlouhodobého bydlení s trvalým přihlášením.",
     "Trvalé bydliště je možné.", "Trvalý pobyt je možný.", "Možnost bezplatného přihlášení k pobytu.",
+    "Залог 14 000 Kč, прописку предоставляют.", "Надаємо реєстрацію для МВС.",
 ]
 REG_PARKING_PHRASES = [
     "Parkování na ulici - modré zóny - lze mít trvalé bydliště pro parkovací kartu.",

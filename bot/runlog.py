@@ -58,6 +58,14 @@ class RunLog:
         self.errors: list[str] = []
         self.copies: list[tuple[Listing, str]] = []  # (копія, посилання на головне)
 
+    def registration_split(self) -> str:
+        """Прописка серед прохідних і скільки відсіяно через неї."""
+        reg = Counter(l.signals.get("registration", "unknown") for l, _ in self.passed)
+        no = sum((l.reject or "").startswith("без можливості прописки") for l in self.rejected)
+        need = sum((l.reject or "").startswith("потрібен trvalý pobyt") for l in self.rejected)
+        return (f"Прописка серед прохідних: так {reg['yes']}, невідомо {reg['unknown']}; "
+                f"відсіяно «без прописки» {no}, «потрібен trvalý pobyt» {need}")
+
     def render(self) -> str:
         out = [f"# Звіт запуску — {self.started:%d.%m.%Y %H:%M} ({self.started.tzname()})", ""]
         out += ["## Джерела", "", "| Джерело | Отримано |", "|---|---|"]
@@ -75,6 +83,7 @@ class RunLog:
                 " (разом із чергою з минулих запусків)",
                 f"- Надіслано: {count['sent']}, у черзі: {count['queued']}, лише в таблиці: {count['table']}",
                 f"- Відсіяно після перевірки: {len(self.rejected)}",
+                f"- {self.registration_split()}",
                 f"- Ще не перевірено (наступні запуски): {sum(self.not_checked.values())}"
                 + (f" — {dict(self.not_checked)}" if self.not_checked else "")]
         if self.errors:

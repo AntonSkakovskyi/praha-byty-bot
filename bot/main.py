@@ -246,6 +246,7 @@ def run(dry_run: bool = False) -> None:
     if rest and any(l.id not in queued_ids for l in rest):
         send(dry_run, f"…ще {len(waiting)} варіантів у черзі, прийдуть у наступних запусках.")
 
+    print(log.registration_split())
     sent_now = sum(status == "sent" for _, status in log.passed)
     pulse.record(state, now, pulse.run_kind(), log.new, sent_now, report)
     now_local = pulse.local_now()
