@@ -841,3 +841,65 @@ def test_collect_records_last_id_and_diagnostics(monkeypatch):
     main.collect(cfg, state, report)
     assert seen_args == [7] and state["tg_last_id"]["c"] == 42
     assert report["tg:@c"] == 0 and "неактивний" in report["_tg"]["tg:@c"]
+
+
+# ---------- щоденний пульс ----------
+def test_run_kind(monkeypatch):
+    from bot import pulse
+    for event, mode, kind in (("schedule", "", "schedule"), ("workflow_dispatch", "auto", "external"),
+                              ("workflow_dispatch", "check", "manual"), (None, None, "local")):
+        for k, v in (("GITHUB_EVENT_NAME", event), ("RUN_MODE", mode)):
+            monkeypatch.delenv(k, raising=False) if v is None else monkeypatch.setenv(k, v)
+        assert pulse.run_kind() == kind, (event, mode)
+
+
+def test_pulse_once_a_day_after_nine():
+    from datetime import datetime
+    from bot import pulse
+    state = {}
+    assert not pulse.due(state, datetime(2026, 12, 5, 8, 59))
+    assert pulse.due(state, datetime(2026, 12, 5, 9, 4))
+    state["pulse_date"] = "2026-12-05"
+    assert not pulse.due(state, datetime(2026, 12, 5, 15, 0))
+    assert pulse.due(state, datetime(2026, 12, 6, 9, 30))
+
+
+def test_pulse_text_counts_and_gap_warning():
+    from bot import pulse
+    now = 1_000_000.0
+    state = {}
+    for ts, kind, new, sent in ((now - 30 * 3600, "schedule", 99, 9),  # старше доби — не рахуємо
+                                (now - 5 * 3600, "schedule", 10, 1), (now - 3 * 3600, "manual", 5, 2),
+                                (now - 600, "external", 1, 0)):
+        pulse.record(state, ts, kind, new, sent, {"sreality": 850, "bazos": "помилка: 500",
+                                                  "_tg": {"tg:@c": "постів 4"}, "tg:@c": 0})
+    text = pulse.text(state, now)
+    assert "Запусків: 3" in text and "за розкладом GitHub 1" in text and "зовнішнім cron 1" in text
+    assert "вручну 1" in text and "Нових оголошень: 16" in text and "надіслано: 3" in text
+    assert "2 год 50 хв" in text and "cron-job.org" in text
+    assert "sreality: 850" in text and "bazos: помилка" in text and "tg:@c: 0 (постів 4)" in text
+    calm = {}
+    for i in range(6):
+        pulse.record(calm, now - i * 600, "external", 0, 0, {})
+    assert "cron-job.org" not in pulse.text(calm, now)
+
+
+def test_pulse_sent_by_main_once(monkeypatch, tmp_path, capsys):
+    from datetime import datetime
+    from bot import main, pulse, runlog, store
+    from bot.sources import sreality, ulovdomov
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
+    for mod in (sreality, ulovdomov, bazos):
+        monkeypatch.setattr(mod, "fetch", lambda m: [])
+    monkeypatch.setattr(bezrealitky, "fetch", lambda m: [L(id="bezrealitky:9", disposition="1+kk", rent=14000,
+                                                            agency=False, quarter="Žižkov")])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: [])
+    monkeypatch.setattr(pulse, "local_now", lambda: datetime(2026, 12, 5, 9, 14))
+    main.run()  # перший запуск: замість пульсу — звіт «Бот запущено»
+    assert "Пульс" not in capsys.readouterr().out
+    main.run()
+    assert "Пульс" in capsys.readouterr().out
+    main.run()
+    assert "Пульс" not in capsys.readouterr().out
+    assert len(store.load()["runs"]) == 3

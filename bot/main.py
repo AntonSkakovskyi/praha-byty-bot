@@ -10,7 +10,7 @@ import time
 import traceback
 from dataclasses import asdict, fields
 
-from . import analyze, dedupe, http, notify, runlog, store, table
+from . import analyze, dedupe, http, notify, pulse, runlog, store, table
 from . import config as config_mod
 from .models import Listing
 from .sources import bazos, bezrealitky, sreality, telegram, ulovdomov
@@ -245,6 +245,13 @@ def run(dry_run: bool = False) -> None:
     state["queue"] = [{**asdict(l), "queued_at": queued_at(l, now)} for l in waiting]
     if rest and any(l.id not in queued_ids for l in rest):
         send(dry_run, f"…ще {len(waiting)} варіантів у черзі, прийдуть у наступних запусках.")
+
+    sent_now = sum(status == "sent" for _, status in log.passed)
+    pulse.record(state, now, pulse.run_kind(), log.new, sent_now, report)
+    now_local = pulse.local_now()
+    if not first_run and pulse.due(state, now_local):
+        send(dry_run, pulse.text(state, now))
+        state["pulse_date"] = now_local.date().isoformat()
 
     state["failed"] = {k: v for k, v in failed_before.items() if k not in state["seen"]}
     fresh_rows = update_catalog(state, log, now)
