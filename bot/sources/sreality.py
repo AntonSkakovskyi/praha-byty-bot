@@ -72,6 +72,8 @@ def detail_v1(l: Listing) -> Listing | None:
     l.fees = _fees_from(fees_text)
     l.area = d.get("usable_area") or d.get("floor_area")
     l.commission = d.get("commission") or None
+    if d.get("tenant_not_pay_commission"):
+        l.signals["tenant_no_commission"] = True  # посередник є, але орендар комісію не платить
     furn = ((d.get("furnished") or {}).get("name") or "").lower()
     l.furnished = "yes" if furn.startswith("ano") else "partial" if "část" in furn else "no" if furn.startswith("ne") else None
     if d.get("ready_date"):
@@ -82,7 +84,10 @@ def detail_v1(l: Listing) -> Listing | None:
         u = first.get("url") or first.get("advert_image_sdn_url") if isinstance(first, dict) else first
         if u:
             l.image = ("https:" + u) if str(u).startswith("//") else str(u)
-    l.phone = tp.find_phone_in_json({k: v for k, v in d.items() if k != "advert_description"})
+    l.published = str(d["since"])[:10] if d.get("since") else l.published
+    # телефон: спершу контакт продавця (user.user_phones), потім будь-що в даних оголошення
+    l.phone = (tp.find_phone_in_json((d.get("user") or {}).get("user_phones") or [])
+               or tp.find_phone_in_json({k: v for k, v in d.items() if k != "advert_description"}))
     return l
 
 

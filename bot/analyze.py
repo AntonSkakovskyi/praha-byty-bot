@@ -11,6 +11,7 @@ ROOM_LIKE = {"pokoj"}
 SEPARATE_FEES_SOURCES = {"bezrealitky", "ulovdomov"}
 BIG_ROOM_M2, SMALL_ROOM_M2 = 18, 14
 BIG_FLAT_M2, SMALL_FLAT_M2 = 28, 22
+STALE_DAYS = 183  # «вільна з» давніше за пів року і невідомо, коли опубліковано — оголошення, найімовірніше, висить забуте
 
 
 def capacity(l: Listing, text: str) -> tuple[str, str]:
@@ -30,6 +31,8 @@ def capacity(l: Listing, text: str) -> tuple[str, str]:
         if one:
             return "likely", f"суперечливо: є і {said}, і «{tp.quote(tp.ONE_ONLY, text)}» — перепитай"
         return "yes", f"в оголошенні: {said}"
+    if tp.find(tp.ONE_STRICT, text):
+        return "no", f"лише для однієї особи («{tp.quote(tp.ONE_STRICT, text)}»)"
 
     area = None
     if l.is_room:
@@ -179,6 +182,12 @@ def score(l: Listing, cfg: dict) -> None:
     if short:
         l.reject = f"короткострокова оренда («{short}»)"
         return
+    if tp.find(tp.CAMP, text):
+        l.reject = "кемпінг / табір"
+        return
+    if tp.find(tp.HOUSING_CONTEST, text):
+        l.reject = "міський конкурс на житло"
+        return
     if tp.find(tp.STUDENTS_ONLY, text):
         l.reject = "лише для студентів"
         return
@@ -209,10 +218,19 @@ def score(l: Listing, cfg: dict) -> None:
         l.reject = "без меблів"
         return
 
-    if tp.find(tp.REG_NO, text):
+    reg_text = "\n".join([l.title or "", l.description or ""])
+    reg, reg_phrase = tp.registration(reg_text)
+    if reg == "no":
         l.reject = "без можливості прописки"
+        sig["registration_phrase"] = reg_phrase
         return
-    sig["registration"] = "yes" if tp.find(tp.REG_YES, text) else "unknown"
+    if s.get("reject_requires_permanent_residence", True):
+        need = tp.requires_permanent_residence(reg_text)
+        if need:
+            l.reject = "потрібен trvalý pobyt v ČR"
+            sig["registration_phrase"] = need
+            return
+    sig["registration"], sig["registration_phrase"] = reg, reg_phrase
     if s.get("registration") == "mentioned" and sig["registration"] != "yes":
         l.reject = "прописка не згадується"
         return
@@ -229,6 +247,14 @@ def score(l: Listing, cfg: dict) -> None:
     if l.available_from and l.available_from > s["move_in_latest"]:
         l.reject = f"вільна лише з {l.available_from}"
         return
+    if l.available_from and not l.published:
+        try:
+            stale = (date.today() - date.fromisoformat(l.available_from[:10])).days > STALE_DAYS
+        except ValueError:
+            stale = False
+        if stale:
+            l.reject = f"можливо, неактуальне (вільна з {l.available_from}, дата публікації невідома)"
+            return
 
     compute_total(l, cfg)
     if l.total is None or l.total > b["exceptional_max_total"]:
@@ -257,11 +283,15 @@ def score(l: Listing, cfg: dict) -> None:
         f_price = 0.17
         l.warnings.append(f"над бюджетом: ~{l.total:,} Kč".replace(",", " "))
 
+    tenant_free = bool(sig.get("no_commission_said") or sig.get("tenant_no_commission"))
     if l.agency is False and not l.commission:
         f_owner = 1.0
     elif l.agency is None and not l.commission:
         f_owner = 0.6
         l.warnings.append("не ясно, власник чи посередник")
+    elif l.agency and not l.commission and tenant_free:
+        # посередник, але орендар комісію не платить: карається комісія, а не посередник (рішення 05.12)
+        f_owner = 0.5
     else:
         f_owner = 0.0
     if l.commission:
@@ -330,12 +360,12 @@ def score(l: Listing, cfg: dict) -> None:
     l.score = max(0, base - sum(x for x, _ in penalties))
 
     # скільки треба заплатити при заїзді: перший місяць + застава + комісія
-    no_commission = bool(sig.get("no_commission_said"))
+    no_commission = tenant_free
     paid_commission = l.commission or (l.rent if l.agency and not no_commission else 0)
     l.signals["move_in"] = l.total + (l.deposit or l.rent) + paid_commission
     l.signals["move_in_note"] = "застава не вказана, рахую 1 оренду" if not l.deposit else ""
     if l.agency and not l.commission and no_commission:
-        l.warnings.append("агентство, але пишуть «без комісії» — перепитай; у суму при заїзді комісію не включено")
+        l.warnings.append("агентство, але без комісії для орендаря — перепитай; у суму при заїзді комісію не включено")
     elif l.agency and not l.commission:
         rent_txt = f"{l.rent:,}".replace(",", " ")
         l.warnings.append(f"агентство: комісія не вказана, зазвичай ~1 оренда ({rent_txt} Kč)")

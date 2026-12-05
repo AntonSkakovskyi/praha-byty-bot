@@ -25,11 +25,58 @@ REG_NO = _rx(
 REG_YES = _rx(
     r"(moznost|lze|mozno|je mozne) .{0,25}(trvaly pobyt|trvaleho pobytu|prihlas|nahlas|registrac)",
     r"trvaly pobyt (je )?(mozny|mozno|lze|ano|ok)", r"prihlaseni k (trvalemu )?pobytu", r"nahlaseni (adresy|pobytu)",
-    r"adresa pro (cizinecky|mv|ministerstvo)", r"potvrzeni o (zajisteni )?ubytovani",
+    r"adresa pro (cizinecky|mv|ministerstvo)", r"potvrzeni o (zajisteni )?(ubytovani|pobytu)",
+    r"(s|se) trvalym prihlasenim", r"trvale bydliste (je )?(mozn|lze)", r"bez problem\w* .{0,20}(trval|prihlas)",
     r"address registration", r"(possible|can) .{0,15}regist",
     r"(можно|можлив\w*|можна|есть|є|возможна|с) .{0,15}(прописк|регистрац|реєстрац|прописат)",
     r"(прописк|регистрац|реєстрац)\w* (есть|є|возможн|можлив|да|так)", r"\bс пропиской\b|\bз пропискою\b",
+    r"(прописк|регистрац|реєстрац)\w* (\w+ )?(предоставля|даю|даем|дамо|дадим|надаю|надаєм|оформ)",
+    r"(предоставля\w*|даю|даем|дамо|дадим|надаю|надаємо|оформлю|оформим|оформимо) (\w+ )?(прописк|регистрац|реєстрац)",
 )
+# заперечення поруч із темою прописки в ТОМУ САМОМУ реченні перемагає будь-який позитив
+_REG_NEG_WORD = (r"(\bneni\b(?! (potreba|nutn\w*|problem))|\bnelze\b|neposkytuj\w*|bohuzel|nebytov\w*|atelier\w*"
+                 r"|\bnemozn\w*|\bnejde\b|\bnepodporuj\w*|\bnedovoluj\w*)")
+_REG_TOPIC = r"(trval\w*|prechodn\w* pobyt\w*|prihlas\w*|nahlas\w*|bydlist\w*|adres\w* (pobytu|pro)|registrac\w*)"
+REG_NEG = re.compile(
+    _REG_NEG_WORD + r"[^.!?;]{0,70}?" + _REG_TOPIC + "|" + _REG_TOPIC + r"[^.!?;]{0,70}?" + _REG_NEG_WORD, re.I)
+# паркувальна зона: «trvalé bydliště» там про паркувальну картку, а не про житло
+PARKING_CTX = _rx(r"parkov|parkovac|(modr|zelen|fialov)\w* zon|rezidentn")
+# вимога до ОРЕНДАРЯ мати trvalý pobyt: тимчасовий захист її не виконує
+REQUIRES_PR = _rx(
+    r"s trvalym pobytem (v|na uzemi) (cr\b|ceske republi\w*|cesku)",
+    r"(podminkou|podminka|vyzadujeme|vyzaduje se|nutny|nutnost)[^.!?;]{0,30}trval\w* pobyt\w* v (cr\b|ceske|cesku)",
+)
+_SENTENCE = re.compile(r"[.!?;\n]+")
+
+
+def _sentences(text: str) -> list[str]:
+    # ділимо ДО fold: він склеює переноси рядків
+    return [s for s in (norm(x) for x in _SENTENCE.split(text or "")) if s]
+
+
+def registration(text: str) -> tuple[str, str]:
+    """Прописка: ("no" | "yes" | "unknown", фраза). Перевіряє по реченнях; заперечення в реченні перемагає."""
+    yes = ""
+    for s in _sentences(text):
+        if PARKING_CTX.search(s):
+            continue
+        m = REG_NEG.search(s) or REG_NO.search(s)
+        if m:
+            return "no", m.group(0).strip()
+        m = REG_YES.search(s)
+        if m and not yes:
+            yes = m.group(0).strip()
+    return ("yes", yes) if yes else ("unknown", "")
+
+
+def requires_permanent_residence(text: str) -> str:
+    """Фраза, де від орендаря вимагають trvalý pobyt v ČR (або "")."""
+    for s in _sentences(text):
+        if not PARKING_CTX.search(s):
+            m = REQUIRES_PR.search(s)
+            if m:
+                return m.group(0).strip()
+    return ""
 
 # --- кількість мешканців ---
 _NOT_ALSO_MEN = r"(?!\s*(nebo|ci|i|a|/|or|and)\s*(muz|chlap|par|student|man|men|male|boy))"
@@ -54,6 +101,14 @@ ONE_ONLY = _rx(
     r"for (one|1|a single) person", r"single (person|occupancy|room|bed)\b", r"only for one",
     r"для (одного|одной|1) (человек|чоловік|особ|людин)", r"для однієї (особи|людини)",
     r"одноместн|одномісн",
+)
+
+# прямо й категорично «лише одна особа» — відсів незалежно від площі (на відміну від м'якого «vhodné pro jednu»)
+ONE_STRICT = _rx(
+    r"\b(vyhradne|pouze|jen|vylucne|vyslovne) (pro )?(jednu|1|jednoho|jedine) (\w+ ){0,2}(osob\w*|clovek\w*|najemnik\w*)",
+    r"urcen\w* (vyhradne|pouze|jen|vylucne) pro (jednu|1|jednoho)\b",
+    r"(только|лише|тільки|исключительно|виключно) (для )?(одного|одной|однієї|1) (человек|чоловік|особ|людин)",
+    r"(only|strictly) (for )?(one|1|a single) (person|tenant)",
 )
 
 # прямо дозволено вдвох
@@ -231,8 +286,16 @@ def short_term_phrase(text: str) -> str:
     return m.group(0).strip() if m else ""
 
 
+# «Hledáme nájemníka / pár / spolubydlící» пише власник — це пропозиція, а не запит
+_SEEKING_TENANT = r"(?! +(\w+ +){0,3}(najemni\w*|najemc\w*|spolubydl\w*|par\b|paru\b|osob\w*|zajemc\w*|nekurak\w*))"
+# кемпінги / табори / дачні будиночки — не житло для довгої оренди
+CAMP = _rx(r"\bkemp(u|y|ech|em|ink\w*)?\b", r"\bcamping\b", r"areal[^.!?]{0,60}zimni\w* rezim\w*",
+           r"\bchat(ka|ky|ku|ce|ek|kach)\b", r"кемпінг|кемпинг")
+# міські конкурси на житло (обálková metoda, podání přihlášek) — не звичайна оренда
+HOUSING_CONTEST = _rx(r"\bsoutez\w*", r"podani prihlas\w*", r"obalkov\w* metod\w*")
+
 DEMAND = _rx(
-    r"^\s*(#?ищу|#?шукаю|#?шукаємо|#?ищем|hledam|hledame|#?looking for)",
+    r"^\s*(#?ищу|#?шукаю|#?шукаємо|#?ищем|#?looking for)", r"^\s*(hledam|hledame)\b" + _SEEKING_TENANT,
     r"#(ищу|шукаю|hledam|ищем)",
 )
 

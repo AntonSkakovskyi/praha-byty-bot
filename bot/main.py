@@ -10,7 +10,7 @@ import time
 import traceback
 from dataclasses import asdict, fields
 
-from . import analyze, dedupe, http, notify, runlog, store, table
+from . import analyze, dedupe, http, notify, pulse, runlog, store, table
 from . import config as config_mod
 from .models import Listing
 from .sources import bazos, bezrealitky, sreality, telegram, ulovdomov
@@ -42,15 +42,22 @@ def collect(cfg: dict, state: dict, report: dict) -> tuple[list[Listing], dict]:
         jobs.append(("ulovdomov", ulovdomov, lambda: ulovdomov.fetch(max_total)))
     if on.get("bazos"):
         jobs.append(("bazos", bazos, lambda: bazos.fetch(max_total)))
+    tg_last = state.setdefault("tg_last_id", {})
     if on.get("telegram"):
         for ch in cfg.get("telegram_channels") or []:
-            jobs.append((f"tg:@{ch}", telegram, lambda ch=ch: telegram.fetch_channel(ch)))
+            jobs.append((f"tg:@{ch}", telegram, lambda ch=ch: telegram.fetch_channel(ch, tg_last.get(ch, 0))))
 
     items, modules = [], {}
     for name, mod, fn in jobs:
         try:
             got = fn()
             report[name] = len(got)
+            if name.startswith("tg:@"):
+                ch = name[4:]
+                stats = telegram.last_stats.pop(ch, None)
+                if stats:
+                    report.setdefault("_tg", {})[name] = telegram.describe(ch, stats)
+                    tg_last[ch] = max(tg_last.get(ch, 0), stats["newest_id"])
             for l in got:
                 modules[l.id] = mod
             items += got
@@ -100,6 +107,8 @@ def run(dry_run: bool = False) -> None:
 
     items, modules = collect(cfg, state, report)
     log.sources, log.collected = report, len(items)
+    for name, why in report.get("_tg", {}).items():
+        print(f"{name}: {report[name]} — {why}")
     queued = load_queue(state, now)
     queued_ids = {l.id for l in queued}
     new = [l for l in items if l.id not in state["seen"] and l.id not in queued_ids]
@@ -190,9 +199,10 @@ def run(dry_run: bool = False) -> None:
 
     if first_run:
         lines = ["🤖 <b>Бот запущено!</b> Ось що він бачить зараз:"]
+        tg = report.get("_tg", {})
         for k, v in report.items():
             if not k.startswith("_"):
-                lines.append(f"• {k}: {v}")
+                lines.append(f"• {k}: {v}" + (f" ({html.escape(tg[k])})" if k in tg else ""))
         lines.append(f"\nПідходить із перевірених: {len(everything)}. Зараз надсилаю {len(to_send)} найкращих.")
         if table_only:
             lines.append(f"Решта {len(table_only)} — у таблиці (у чат ідуть найкращі, з балом від "
@@ -236,8 +246,16 @@ def run(dry_run: bool = False) -> None:
     if rest and any(l.id not in queued_ids for l in rest):
         send(dry_run, f"…ще {len(waiting)} варіантів у черзі, прийдуть у наступних запусках.")
 
+    print(log.registration_split())
+    sent_now = sum(status == "sent" for _, status in log.passed)
+    pulse.record(state, now, pulse.run_kind(), log.new, sent_now, report)
+    now_local = pulse.local_now()
+    if not first_run and pulse.due(state, now_local):
+        send(dry_run, pulse.text(state, now))
+        state["pulse_date"] = now_local.date().isoformat()
+
     state["failed"] = {k: v for k, v in failed_before.items() if k not in state["seen"]}
-    fresh_rows = update_catalog(state, log, now)
+    fresh_rows = update_catalog(state, log, now, cfg)
     if not dry_run:
         store.save(state)
     save_reports(log, cfg, state, first_run, dry_run, fresh_rows, now)
@@ -321,7 +339,7 @@ def queued_at(l: Listing, now: float) -> float:
     return l.signals.get("queued_at", now)
 
 
-def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
+def update_catalog(state: dict, log: runlog.RunLog, now: float, cfg: dict | None = None) -> int:
     """Додає результати запуску в накопичувальну таблицю. Повертає кількість нових рядків."""
     catalog = table.prune(state.get("catalog", {}), now)
     found = f"{log.started:%d.%m %H:%M}"
@@ -331,7 +349,7 @@ def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
     for l, status in items:
         old = catalog.get(l.id)
         item = table.row(l, status, old["found"] if old else found, old["ts"] if old else now)
-        fresh += old is None and table.visible(item)
+        fresh += old is None and table.visible(item, cfg)
         catalog[l.id] = item
     state["catalog"] = catalog
     state["table_unsent"] = state.get("table_unsent", 0) + fresh
@@ -363,9 +381,12 @@ def save_reports(log: runlog.RunLog, cfg: dict, state: dict, first_run: bool, dr
     try:
         if not state.get("catalog"):
             return
-        rows = table.merged(state["catalog"], cfg["search"].get("move_in_deadline") or "")
+        deadline = cfg["search"].get("move_in_deadline") or ""
+        rows = table.merged(state["catalog"], deadline, cfg)
         path = table.write(rows, runlog.DIR, f"{log.started:%Y-%m-%d_%H-%M-%S}")
-        print(f"Таблиця: {path} (+{fresh_rows} нових)")
+        look = sum(x["status"] == "rejected" for x in rows)
+        print(f"Таблиця: {path} (+{fresh_rows} нових). «Перевірити очима»: {look} "
+              f"(за старим правилом було б {table.old_review_count(state['catalog'], deadline)})")
         every = n["table_every_hours"]
         due = bool(every and state.get("table_unsent") and now - state.get("table_sent_at", 0) >= every * 3600)
         if not dry_run and (on_demand or backlog_done or due):

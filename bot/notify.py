@@ -4,10 +4,16 @@ from __future__ import annotations
 import html
 import os
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from . import http
 from .models import Listing
+
+try:
+    from zoneinfo import ZoneInfo
+    PRAGUE = ZoneInfo("Europe/Prague")
+except Exception:  # noqa: BLE001 — без бази часових поясів беремо зимовий час
+    PRAGUE = timezone(timedelta(hours=1))
 
 SOURCE_NAMES = {
     "sreality": "Sreality", "bezrealitky": "Bezrealitky", "ulovdomov": "UlovDomov", "bazos": "Bazoš",
@@ -33,6 +39,28 @@ def _fmt(n: int | None) -> str:
 
 def _date(d: str) -> str:
     return f"{d[8:10]}.{d[5:7]}.{d[:4]}" if len(d) >= 10 else d
+
+
+def ago(published: str | None, now: datetime | None = None) -> str:
+    """«опубліковано 3 год тому» / «вчора» / «12 дн. тому». Порожньо, якщо дата невідома."""
+    if not published:
+        return ""
+    now = now or datetime.now(timezone.utc)
+    try:
+        if len(published) <= 10:  # лише дата
+            days = (now.date() - date.fromisoformat(published)).days
+            return "опубліковано " + ("сьогодні" if days <= 0 else "вчора" if days == 1 else f"{days} дн. тому")
+        when = datetime.fromisoformat(published.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if when.tzinfo is None:  # сайти без поясу пишуть празький час
+        when = when.replace(tzinfo=PRAGUE)
+    hours = (now - when).total_seconds() / 3600
+    if hours < 1:
+        return "опубліковано щойно"
+    if hours < 24:
+        return f"опубліковано {int(hours)} год тому"
+    return f"опубліковано {int(hours // 24)} дн. тому"
 
 
 def format_listing(l: Listing, description_chars: int = 200, limit: int = TEXT_LIMIT) -> str:
@@ -76,6 +104,9 @@ def format_listing(l: Listing, description_chars: int = 200, limit: int = TEXT_L
             lines.append("📅 Вільна вже зараз")
         else:
             lines.append(f"📅 Вільна з {_date(l.available_from)}")
+    fresh = ago(l.published)
+    if fresh:
+        lines.append(f"🕒 {fresh}")
     lines.append(f"👤 {owner} · {e(SOURCE_NAMES.get(l.source, l.source))}")
     lines.append(phone)
 
