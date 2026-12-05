@@ -286,6 +286,12 @@ def short_term_phrase(text: str) -> str:
 
 # «Hledáme nájemníka / pár / spolubydlící» пише власник — це пропозиція, а не запит
 _SEEKING_TENANT = r"(?! +(\w+ +){0,3}(najemni\w*|najemc\w*|spolubydl\w*|par\b|paru\b|osob\w*|zajemc\w*|nekurak\w*))"
+# кемпінги / табори / дачні будиночки — не житло для довгої оренди
+CAMP = _rx(r"\bkemp(u|y|ech|em|ink\w*)?\b", r"\bcamping\b", r"areal[^.!?]{0,60}zimni\w* rezim\w*",
+           r"\bchat(ka|ky|ku|ce|ek|kach)\b", r"кемпінг|кемпинг")
+# міські конкурси на житло (обálková metoda, podání přihlášek) — не звичайна оренда
+HOUSING_CONTEST = _rx(r"\bsoutez\w*", r"podani prihlas\w*", r"obalkov\w* metod\w*")
+
 DEMAND = _rx(
     r"^\s*(#?ищу|#?шукаю|#?шукаємо|#?ищем|#?looking for)", r"^\s*(hledam|hledame)\b" + _SEEKING_TENANT,
     r"#(ищу|шукаю|hledam|ищем)",

@@ -936,3 +936,28 @@ def test_review_sheet_only_near_misses():
         item = {"status": "rejected", "score": None, "total": None, "available": "", **row}
         assert table.near_miss(item, cfg) is shown, row["reject"]
     assert table.near_miss({"status": "sent", "reject": ""}, cfg)
+
+
+# ---------- шум: кемпінги, конкурси на міське житло, застарілі оголошення ----------
+def test_camps_rejected():
+    for d in ("Pronájem chatky v kempu u Vltavy.", "Areál je v zimním režimu, ubytování v buňkách.",
+              "Nabízíme ubytování v kempu, chatka pro 2 osoby."):
+        assert room(d).reject == "кемпінг / табір", d
+    assert room("Byt u Kempinski hotelu? Ne, klidná ulice.").reject is None
+
+
+def test_city_housing_contest_rejected():
+    for d in ("Městská část vyhlašuje soutěž o nájem bytu.", "Termín podání přihlášek je do 15. 12.",
+              "Byt bude pronajat obálkovou metodou."):
+        assert room(d).reject == "міський конкурс на житло", d
+
+
+def test_stale_available_date_without_publish_date():
+    from datetime import date, timedelta
+    old = (date.today() - timedelta(days=200)).isoformat()
+    l = room("Zařízený pokoj.", available_from=old)
+    assert l.reject and l.reject.startswith("можливо, неактуальне")
+    fresh_pub = room("Zařízený pokoj.", available_from=old, published=date.today().isoformat())
+    assert fresh_pub.reject is None and any("давно минула" in w for w in fresh_pub.warnings)
+    recent = (date.today() - timedelta(days=90)).isoformat()
+    assert room("Zařízený pokoj.", available_from=recent).reject is None

@@ -11,6 +11,7 @@ ROOM_LIKE = {"pokoj"}
 SEPARATE_FEES_SOURCES = {"bezrealitky", "ulovdomov"}
 BIG_ROOM_M2, SMALL_ROOM_M2 = 18, 14
 BIG_FLAT_M2, SMALL_FLAT_M2 = 28, 22
+STALE_DAYS = 183  # «вільна з» давніше за пів року і невідомо, коли опубліковано — оголошення, найімовірніше, висить забуте
 
 
 def capacity(l: Listing, text: str) -> tuple[str, str]:
@@ -181,6 +182,12 @@ def score(l: Listing, cfg: dict) -> None:
     if short:
         l.reject = f"короткострокова оренда («{short}»)"
         return
+    if tp.find(tp.CAMP, text):
+        l.reject = "кемпінг / табір"
+        return
+    if tp.find(tp.HOUSING_CONTEST, text):
+        l.reject = "міський конкурс на житло"
+        return
     if tp.find(tp.STUDENTS_ONLY, text):
         l.reject = "лише для студентів"
         return
@@ -240,6 +247,14 @@ def score(l: Listing, cfg: dict) -> None:
     if l.available_from and l.available_from > s["move_in_latest"]:
         l.reject = f"вільна лише з {l.available_from}"
         return
+    if l.available_from and not l.published:
+        try:
+            stale = (date.today() - date.fromisoformat(l.available_from[:10])).days > STALE_DAYS
+        except ValueError:
+            stale = False
+        if stale:
+            l.reject = f"можливо, неактуальне (вільна з {l.available_from}, дата публікації невідома)"
+            return
 
     compute_total(l, cfg)
     if l.total is None or l.total > b["exceptional_max_total"]:
