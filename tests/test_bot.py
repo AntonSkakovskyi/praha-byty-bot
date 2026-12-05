@@ -696,3 +696,65 @@ def test_weak_ones_fill_chat_only_when_few_strong():
     n["few_candidates"] = 0
     assert split(64) == ([], [64])
     assert CFG["notify"]["telegram_min_score"] == 65 and CFG["notify"]["few_candidates"] == 5
+
+
+# ---------- прописка: заперечення в тому самому реченні перемагає (розслідування 05.12) ----------
+REG_NO_PHRASES = [
+    "Přihlášení k trvalému pobytu zde není možné.",
+    "Upozorňujeme, že není možné zřízení trvalého pobytu.",
+    "V této jednotce není možné zřídit trvalý pobyt ani doložit adresu pro účely získání povolení k pobytu.",
+    "Neposkytujeme trvalý pobyt na adrese bytu.",
+    "Trvalé bydliště zde bohužel nelze.",
+    "Není možné si zde přihlásit adresu pobytu pro cizince či adresu trvalého pobytu.",
+    "Prostor je veden jako nebytový prostor, a proto zde není možné přihlásit se k trvalému pobytu.",
+]
+REG_YES_PHRASES = [
+    "Cizincům dám potvrzení o pobytu.", "Dam potvrzeni o pobytu",
+    "Nabízíme možnost dlouhodobého bydlení s trvalým přihlášením.",
+    "Trvalé bydliště je možné.", "Trvalý pobyt je možný.", "Možnost bezplatného přihlášení k pobytu.",
+]
+REG_PARKING_PHRASES = [
+    "Parkování na ulici - modré zóny - lze mít trvalé bydliště pro parkovací kartu.",
+    "Pro parkovací zónu je potřeba zřídit si trvalý pobyt.",
+]
+
+
+def test_registration_negation_wins():
+    for d in REG_NO_PHRASES:
+        assert tp.registration(d)[0] == "no", d
+        assert room(d).reject == "без можливості прописки", d
+
+
+def test_registration_positive_phrases():
+    for d in REG_YES_PHRASES:
+        assert tp.registration(d)[0] == "yes", d
+        l = room(d)
+        assert l.reject is None and l.signals["registration"] == "yes", d
+
+
+def test_registration_parking_context_ignored():
+    for d in REG_PARKING_PHRASES:
+        assert tp.registration(d)[0] == "unknown", d
+    # позитив в іншому реченні не зачіпає заперечення в цьому
+    assert tp.registration("Byt je krásný. Trvalý pobyt zde není možný.")[0] == "no"
+    assert tp.registration("Bez problému trvalý pobyt.")[0] == "yes"
+
+
+def test_requires_permanent_residence_rejected():
+    for d in ("Byt je vhodný pro jednu osobu s trvalým pobytem v ČR.",
+              "Hledáme nekuřácký pár, zaměstnaný, s trvalým pobytem v ČR."):
+        assert room(d, area=25).reject == "потрібен trvalý pobyt v ČR", d
+    cfg, _ = config.load("config.yaml")
+    cfg["search"]["reject_requires_permanent_residence"] = False
+    l = analyze.analyze(L(disposition="pokoj", is_room=True, rent=10000, fees=2000, agency=False, furnished="yes",
+                          quarter="Vinohrady", district="Praha 2",
+                          description="Hledáme nekuřácký pár s trvalým pobytem v ČR."), cfg)
+    assert l.reject is None
+    assert CFG["search"]["reject_requires_permanent_residence"] is True
+
+
+def test_owner_seeking_tenant_is_not_demand():
+    for d in ("Hledáme nového nájemníka do bytu 1+kk.", "Hledám spolubydlící do pokoje.", "Hledáme nekuřácký pár."):
+        assert not tp.find(tp.DEMAND, d), d
+    assert tp.find(tp.DEMAND, "Hledám byt 1+kk v Praze do 18 000")
+    assert tp.find(tp.DEMAND, "Hledáme pronájem bytu pro dva")

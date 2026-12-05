@@ -16,7 +16,7 @@ SAME_TEXT = 0.8          # частка спільних п'ятірок слі�
 NEARLY_IDENTICAL = 0.97  # тоді площа може відрізнятися (з балконом / без)
 STATUS_RANK = {"sent": 0, "queued": 1, "table": 2, "rejected": 3}
 SOURCE_NAMES = {"sreality": "Sreality", "bezrealitky": "Bezrealitky", "ulovdomov": "UlovDomov", "bazos": "Bazoš"}
-HARD = ("короткострокова", "без можливості прописки", "не здають іноземцям", "лише для", "шукаю")
+HARD = ("короткострокова", "без можливості прописки", "потрібен trvalý pobyt", "не здають іноземцям", "лише для", "шукаю")
 _COMMISSION_WARNING = re.compile(r"(?:^|; )комісія ([\d ]+) Kč")
 
 

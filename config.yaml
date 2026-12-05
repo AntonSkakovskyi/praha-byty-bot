@@ -85,6 +85,12 @@ search:
   #   "not_forbidden" — відкидати лише ті, де прямо написано «без прописки» (рекомендовано)
   #   "mentioned"     — лише ті, де прописка прямо згадується (дуже мало оголошень)
 
+  reject_requires_permanent_residence: true
+  # true — відкидати оголошення, де від ОРЕНДАРЯ вимагають trvalý pobyt v ČR
+  #        («pro jednu osobu s trvalým pobytem v ČR», «podmínkou je trvalý pobyt v ČR»).
+  #        Тимчасовий захист (dočasná ochrana) — це не trvalý pobyt, тож такі власники нам відмовлять.
+  # false — не відкидати (оголошення пройде, але вимога буде видна в описі).
+
   two_people: "not_forbidden"
   # Чи можна вдвох:
   #   "not_forbidden" — відкидати лише «тільки для однієї особи / тільки для дівчини»

@@ -209,10 +209,19 @@ def score(l: Listing, cfg: dict) -> None:
         l.reject = "без меблів"
         return
 
-    if tp.find(tp.REG_NO, text):
+    reg_text = "\n".join([l.title or "", l.description or ""])
+    reg, reg_phrase = tp.registration(reg_text)
+    if reg == "no":
         l.reject = "без можливості прописки"
+        sig["registration_phrase"] = reg_phrase
         return
-    sig["registration"] = "yes" if tp.find(tp.REG_YES, text) else "unknown"
+    if s.get("reject_requires_permanent_residence", True):
+        need = tp.requires_permanent_residence(reg_text)
+        if need:
+            l.reject = "потрібен trvalý pobyt v ČR"
+            sig["registration_phrase"] = need
+            return
+    sig["registration"], sig["registration_phrase"] = reg, reg_phrase
     if s.get("registration") == "mentioned" and sig["registration"] != "yes":
         l.reject = "прописка не згадується"
         return
