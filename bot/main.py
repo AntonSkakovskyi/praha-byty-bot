@@ -42,15 +42,22 @@ def collect(cfg: dict, state: dict, report: dict) -> tuple[list[Listing], dict]:
         jobs.append(("ulovdomov", ulovdomov, lambda: ulovdomov.fetch(max_total)))
     if on.get("bazos"):
         jobs.append(("bazos", bazos, lambda: bazos.fetch(max_total)))
+    tg_last = state.setdefault("tg_last_id", {})
     if on.get("telegram"):
         for ch in cfg.get("telegram_channels") or []:
-            jobs.append((f"tg:@{ch}", telegram, lambda ch=ch: telegram.fetch_channel(ch)))
+            jobs.append((f"tg:@{ch}", telegram, lambda ch=ch: telegram.fetch_channel(ch, tg_last.get(ch, 0))))
 
     items, modules = [], {}
     for name, mod, fn in jobs:
         try:
             got = fn()
             report[name] = len(got)
+            if name.startswith("tg:@"):
+                ch = name[4:]
+                stats = telegram.last_stats.pop(ch, None)
+                if stats:
+                    report.setdefault("_tg", {})[name] = telegram.describe(ch, stats)
+                    tg_last[ch] = max(tg_last.get(ch, 0), stats["newest_id"])
             for l in got:
                 modules[l.id] = mod
             items += got
@@ -100,6 +107,8 @@ def run(dry_run: bool = False) -> None:
 
     items, modules = collect(cfg, state, report)
     log.sources, log.collected = report, len(items)
+    for name, why in report.get("_tg", {}).items():
+        print(f"{name}: {report[name]} — {why}")
     queued = load_queue(state, now)
     queued_ids = {l.id for l in queued}
     new = [l for l in items if l.id not in state["seen"] and l.id not in queued_ids]
@@ -190,9 +199,10 @@ def run(dry_run: bool = False) -> None:
 
     if first_run:
         lines = ["🤖 <b>Бот запущено!</b> Ось що він бачить зараз:"]
+        tg = report.get("_tg", {})
         for k, v in report.items():
             if not k.startswith("_"):
-                lines.append(f"• {k}: {v}")
+                lines.append(f"• {k}: {v}" + (f" ({html.escape(tg[k])})" if k in tg else ""))
         lines.append(f"\nПідходить із перевірених: {len(everything)}. Зараз надсилаю {len(to_send)} найкращих.")
         if table_only:
             lines.append(f"Решта {len(table_only)} — у таблиці (у чат ідуть найкращі, з балом від "

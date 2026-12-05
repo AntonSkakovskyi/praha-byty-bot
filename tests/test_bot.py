@@ -170,7 +170,7 @@ def test_main_flow_dry_run(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sreality, "fetch", lambda m: (_ for _ in ()).throw(RuntimeError("API down")))
     monkeypatch.setattr(ulovdomov, "fetch", lambda m: [])
     monkeypatch.setattr(bazos, "fetch", lambda m: [])
-    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: telegram.parse_channel(TG_HTML, ch) if ch == "sosedi_prague" else [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: telegram.parse_channel(TG_HTML, ch) if ch == "sosedi_prague" else [])
 
     main.run(dry_run=False)  # без токена notify друкує в консоль
     out = capsys.readouterr().out
@@ -342,7 +342,7 @@ def test_overflow_queued_and_unchecked_not_lost(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sreality, "detail", lambda l: l)
     for mod in (bezrealitky, ulovdomov, bazos):
         monkeypatch.setattr(mod, "fetch", lambda m: [])
-    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: [])
 
     def run_once():
         main.run()
@@ -381,7 +381,7 @@ def test_table_keeps_weak_matches_and_is_formula_safe(monkeypatch, tmp_path, cap
     monkeypatch.setattr(bezrealitky, "fetch", lambda m: [strong, weak, border, female])
     for mod in (sreality, ulovdomov, bazos):
         monkeypatch.setattr(mod, "fetch", lambda m: [])
-    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: [])
 
     main.run()
     assert capsys.readouterr().out.count("[кнопка:") == 1  # у чат лише сильний
@@ -620,7 +620,7 @@ def test_later_copy_of_sent_flat_not_resent_but_announced(monkeypatch, tmp_path,
     monkeypatch.setattr(sreality, "detail", lambda l: l)
     for mod in (ulovdomov, bazos):
         monkeypatch.setattr(mod, "fetch", lambda m: [])
-    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: [])
     main.run()
     assert capsys.readouterr().out.count("[кнопка:") == 1
 
@@ -661,7 +661,7 @@ def test_broken_source_does_not_eat_the_limit(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sreality, "detail", lambda l: l)
     for mod in (bezrealitky, bazos):
         monkeypatch.setattr(mod, "fetch", lambda m: [])
-    monkeypatch.setattr(telegram, "fetch_channel", lambda ch: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: [])
 
     main.run()
     out = capsys.readouterr().out
@@ -770,3 +770,74 @@ def test_strictly_one_person_rejected_even_if_big():
     soft = room("Pokoj je vhodný pro jednu osobu.", area=20)
     assert soft.reject is None and soft.signals["two"] == "negotiate"
     assert room("Pouze pro jednu osobu nebo pár.").signals["two"] == "yes"
+
+
+# ---------- Telegram: діагностика і пагінація ----------
+def _tg_post(pid, text, when="2026-12-04T10:00:00+00:00", ch="c"):
+    body = f'<div class="tgme_widget_message_text">{text}</div>' if text is not None else \
+        '<a class="tgme_widget_message_photo_wrap" style="background-image:url(\'https://x/y.jpg\')"></a>'
+    return f'<div class="tgme_widget_message" data-post="{ch}/{pid}">{body}<time datetime="{when}"></time></div>'
+
+
+def _tg_page(posts, before=None):
+    more = f'<a class="tme_messages_more js-messages_more" data-before="{before}"></a>' if before else ""
+    return more + "".join(posts)
+
+
+LONG_TG = "Сдается 1+kk на Жижкове, 15 000 Kč все включено, долгосрочно, пишите в личку"
+
+
+def test_telegram_stats_explain_zero():
+    from datetime import datetime, timezone
+    html_ = _tg_page([_tg_post(1, None), _tg_post(2, "коротко"), _tg_post(3, LONG_TG, "2026-06-01T10:00:00+00:00"),
+                      _tg_post(4, LONG_TG)])
+    items, stats, min_id, oldest, more = telegram.parse_page(html_, "c", now=datetime(2026, 12, 5, tzinfo=timezone.utc))
+    assert [l.id for l in items] == ["tg:c/4"] and items[0].published.startswith("2026-12-04")
+    assert (stats["raw"], stats["no_text"], stats["short"], stats["too_old"], stats["parsed"]) == (4, 1, 1, 1, 1)
+    assert min_id == 1 and not more and stats["newest_id"] == 4
+    why = telegram.describe("c", {**stats, "pages": 1}, datetime(2026, 12, 5, tzinfo=timezone.utc))
+    assert "без тексту 1" in why and "розібрано 1" in why and "неактивний" not in why
+    dead = telegram.describe("c", {**telegram.new_stats(), "raw": 4, "too_old": 4, "newest_id": 5022,
+                                   "newest_date": "2026-07-21T13:01:11+00:00"}, datetime(2026, 12, 5, tzinfo=timezone.utc))
+    assert "21.07.2026" in dead and "неактивний" in dead
+
+
+def test_telegram_pagination_stops_at_last_seen_and_limit(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    fresh = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    calls = []
+
+    def page(url):  # кожна сторінка: 2 свіжі пости, id спадають
+        calls.append(url)
+        top = int(url.split("before=")[1]) if "before=" in url else 101
+        return _tg_page([_tg_post(top - 2, LONG_TG, fresh), _tg_post(top - 1, LONG_TG, fresh)], before=top - 2)
+
+    monkeypatch.setattr(telegram.http, "get_text", page)
+    monkeypatch.setattr(telegram.http, "polite_pause", lambda *a: None)
+    got = telegram.fetch_channel("c", last_id=95)
+    assert len(calls) == 3 and calls[1].endswith("?before=99")  # 99-100, 97-98, 95-96 → далі вже бачене
+    assert {l.id for l in got} == {"tg:c/96", "tg:c/97", "tg:c/98", "tg:c/99", "tg:c/100"}
+    assert telegram.last_stats["c"]["seen_before"] == 1
+    calls.clear()
+    telegram.fetch_channel("c")
+    assert len(calls) == telegram.MAX_PAGES
+
+
+def test_collect_records_last_id_and_diagnostics(monkeypatch):
+    from bot import main
+    cfg, _ = config.load("config.yaml")
+    cfg["sources"] = {k: k == "telegram" for k in cfg["sources"]}
+    cfg["telegram_channels"] = ["c"]
+    seen_args = []
+
+    def fake(ch, last_id=0):
+        seen_args.append(last_id)
+        telegram.last_stats[ch] = {**telegram.new_stats(), "pages": 1, "raw": 3, "too_old": 3, "newest_id": 42,
+                                   "newest_date": "2026-07-21T13:01:11+00:00"}
+        return []
+
+    monkeypatch.setattr(telegram, "fetch_channel", fake)
+    state, report = {"errors": {}, "tg_last_id": {"c": 7}}, {}
+    main.collect(cfg, state, report)
+    assert seen_args == [7] and state["tg_last_id"]["c"] == 42
+    assert report["tg:@c"] == 0 and "неактивний" in report["_tg"]["tg:@c"]

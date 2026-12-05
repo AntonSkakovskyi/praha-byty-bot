@@ -29,6 +29,7 @@ class Listing:
     phone: str | None = None     # телефон, якщо вдалося знайти
     contact: str | None = None   # інший контакт (@username у Telegram, e-mail)
     image: str | None = None     # URL першого фото
+    published: str | None = None  # коли опубліковано (ISO дата / дата й час), якщо джерело дає
     # --- заповнює analyze ---
     total: int | None = None
     total_note: str = ""

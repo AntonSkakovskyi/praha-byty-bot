@@ -33,7 +33,7 @@ DEFAULTS: dict = {
     "notify": {"max_per_run": 30, "first_run_top": 30, "max_details_per_run": 250, "with_photo": True,
                "description_chars": 200, "send_log": "first_and_manual", "telegram_min_score": 65, "table_every_hours": 12,
                "few_candidates": 5, "few_candidates_min_score": 50},
-    "telegram_channels": ["arendapraga", "sosedi_prague", "arenda_praha"],
+    "telegram_channels": ["sosedi_prague", "arendaprague", "arendavprage"],
     "sources": {"sreality": True, "bezrealitky": True, "ulovdomov": True, "bazos": True, "telegram": True},
 }
 

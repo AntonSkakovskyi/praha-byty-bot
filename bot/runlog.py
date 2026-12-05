@@ -62,6 +62,10 @@ class RunLog:
         out = [f"# Звіт запуску — {self.started:%d.%m.%Y %H:%M} ({self.started.tzname()})", ""]
         out += ["## Джерела", "", "| Джерело | Отримано |", "|---|---|"]
         out += [f"| {k} | {v} |" for k, v in self.sources.items() if not k.startswith("_")]
+        tg = self.sources.get("_tg") or {}
+        if tg:
+            out += ["", "## Telegram-канали", "", "| Канал | Оголошень | Чому стільки |", "|---|---|---|"]
+            out += [f"| {k} | {self.sources.get(k)} | {why} |" for k, why in tg.items()]
         count = Counter(s for _, s in self.passed)
         out += ["", "## Підсумок", "",
                 f"- Зібрано: {self.collected}, з них ще не оброблених ботом: {self.new}"
