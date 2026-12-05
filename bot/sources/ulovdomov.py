@@ -76,13 +76,16 @@ def _find(property_type: str, max_total: int) -> list[Listing]:
                 continue
             disp = "pokoj" if property_type == "room" else _disp(o.get("disposition"))
             fee = (o.get("monthlyFeePrice") or {}).get("value")
-            out.append(Listing(
+            item = Listing(
                 id=f"ulovdomov:{o['id']}", source="ulovdomov", url=o.get("absoluteUrl", ""),
                 title=o.get("title", ""), disposition=disp, rent=int(price),
                 fees=int(fee) if fee is not None else None, agency=with_commission,
                 quarter=(o.get("villagePart") or {}).get("title", ""), is_room=property_type == "room",
                 published=o.get("published") or None,
-            ))
+            )
+            if o.get("isNoCommission"):
+                item.signals["tenant_no_commission"] = True  # навіть якщо здає фірма, орендар комісію не платить
+            out.append(item)
         if page >= ((j.get("extraData") or {}).get("totalPages") or 1) or not offers:
             break
         http.polite_pause()

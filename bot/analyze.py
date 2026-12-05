@@ -283,11 +283,15 @@ def score(l: Listing, cfg: dict) -> None:
         f_price = 0.17
         l.warnings.append(f"над бюджетом: ~{l.total:,} Kč".replace(",", " "))
 
+    tenant_free = bool(sig.get("no_commission_said") or sig.get("tenant_no_commission"))
     if l.agency is False and not l.commission:
         f_owner = 1.0
     elif l.agency is None and not l.commission:
         f_owner = 0.6
         l.warnings.append("не ясно, власник чи посередник")
+    elif l.agency and not l.commission and tenant_free:
+        # посередник, але орендар комісію не платить: карається комісія, а не посередник (рішення 05.12)
+        f_owner = 0.5
     else:
         f_owner = 0.0
     if l.commission:
@@ -356,12 +360,12 @@ def score(l: Listing, cfg: dict) -> None:
     l.score = max(0, base - sum(x for x, _ in penalties))
 
     # скільки треба заплатити при заїзді: перший місяць + застава + комісія
-    no_commission = bool(sig.get("no_commission_said"))
+    no_commission = tenant_free
     paid_commission = l.commission or (l.rent if l.agency and not no_commission else 0)
     l.signals["move_in"] = l.total + (l.deposit or l.rent) + paid_commission
     l.signals["move_in_note"] = "застава не вказана, рахую 1 оренду" if not l.deposit else ""
     if l.agency and not l.commission and no_commission:
-        l.warnings.append("агентство, але пишуть «без комісії» — перепитай; у суму при заїзді комісію не включено")
+        l.warnings.append("агентство, але без комісії для орендаря — перепитай; у суму при заїзді комісію не включено")
     elif l.agency and not l.commission:
         rent_txt = f"{l.rent:,}".replace(",", " ")
         l.warnings.append(f"агентство: комісія не вказана, зазвичай ~1 оренда ({rent_txt} Kč)")

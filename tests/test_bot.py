@@ -94,9 +94,9 @@ def test_reject_too_expensive():
 
 
 def test_over_budget_only_if_exceptional():
-    l = L(disposition="1+kk", rent=18500, fees=2500, energy_included=True, agency=False, furnished="yes",
+    l = L(disposition="1+kk", rent=19500, fees=2500, energy_included=True, agency=False, furnished="yes",
           quarter="Vinohrady", description="Kauci lze rozložit do splátek. Možnost trvalého pobytu. Vhodné pro 2 osoby.")
-    analyze.analyze(l, CFG)  # 21 000 разом, але все інше ідеально
+    analyze.analyze(l, CFG)  # 22 000 разом (над max_total), але все інше ідеально
     assert l.reject is None and any("над бюджетом" in w for w in l.warnings)
 
 
@@ -1000,3 +1000,38 @@ def test_published_ago_in_message():
     assert notify.ago(None, now) == "" and notify.ago("bad", now) == ""
     l = L(disposition="1+kk", rent=14000, published=(datetime.now(timezone.utc) - timedelta(hours=5)).isoformat())
     assert "🕒 опубліковано 5 год тому" in notify.format_listing(l)
+
+
+# ---------- рішення 05.12: агентство без комісії для орендаря — половина балів «власника» ----------
+def test_agency_without_tenant_commission_gets_half_owner_points():
+    base = dict(disposition="1+kk", rent=15000, fees=2500, energy_included=True, furnished="yes",
+                quarter="Vinohrady", district="Praha 2")
+    owner = analyze.analyze(L(agency=False, description="Byt.", **base), CFG)
+    free = analyze.analyze(L(agency=True, description="Nabízíme bez provize. Byt.", **base), CFG)
+    paid = analyze.analyze(L(agency=True, description="Byt.", **base), CFG)
+    flagged = L(agency=True, description="Byt.", **base)
+    flagged.signals["tenant_no_commission"] = True
+    analyze.analyze(flagged, CFG)
+    half = CFG["weights"]["owner"] / 2
+    assert free.signals["breakdown"]["owner"] == half == flagged.signals["breakdown"]["owner"]
+    assert paid.signals["breakdown"]["owner"] == 0 and owner.signals["breakdown"]["owner"] == CFG["weights"]["owner"]
+    assert free.score - paid.score == half
+    assert flagged.signals["move_in"] == flagged.total + 15000  # комісію не додаємо
+    assert any("без комісії" in w for w in flagged.warnings)
+
+
+def test_sources_flag_tenant_no_commission(monkeypatch):
+    from bot.sources import sreality
+
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"result": {"advert_description": "Byt.", "premise": {"id": 1},
+                                           "tenant_not_pay_commission": True}}
+    monkeypatch.setattr(sreality.http, "request", lambda *a, **k: R())
+    l = sreality.detail_v1(L(id="sreality:1", source="sreality"))
+    assert l.agency and l.signals.get("tenant_no_commission")
+
+
+def test_budget_decision_21000():
+    assert CFG["budget"]["max_total"] == 21000 and CFG["budget"]["exceptional_max_total"] == 22000

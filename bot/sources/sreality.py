@@ -72,6 +72,8 @@ def detail_v1(l: Listing) -> Listing | None:
     l.fees = _fees_from(fees_text)
     l.area = d.get("usable_area") or d.get("floor_area")
     l.commission = d.get("commission") or None
+    if d.get("tenant_not_pay_commission"):
+        l.signals["tenant_no_commission"] = True  # посередник є, але орендар комісію не платить
     furn = ((d.get("furnished") or {}).get("name") or "").lower()
     l.furnished = "yes" if furn.startswith("ano") else "partial" if "část" in furn else "no" if furn.startswith("ne") else None
     if d.get("ready_date"):
