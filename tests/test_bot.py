@@ -388,7 +388,7 @@ def test_table_keeps_weak_matches_and_is_formula_safe(monkeypatch, tmp_path, cap
     (path,) = (tmp_path / "logs").glob("zhytlo-*.xlsx")
     wb = load_workbook(path)
     ok, look = wb["Прохідні"], wb["Перевірити очима"]
-    assert ok.max_row == 3 and look.max_row == 2  # «для жінки» в таблицю не йде
+    assert ok.max_row == 3 and look.max_row == 1  # «для жінки» і «лише для однієї» на аркуш не йдуть
     assert {ok.cell(r, 2).value for r in (2, 3)} == {"надіслано в TG", "лише в таблиці"}
     assert all(c.data_type != "f" for ws in wb for line in ws.iter_rows() for c in line)
 
@@ -903,3 +903,36 @@ def test_pulse_sent_by_main_once(monkeypatch, tmp_path, capsys):
     main.run()
     assert "Пульс" not in capsys.readouterr().out
     assert len(store.load()["runs"]) == 3
+
+
+# ---------- «Перевірити очима»: лише майже прохідні ----------
+def test_review_sheet_only_near_misses():
+    from bot import table
+    cfg, _ = config.load("config.yaml")
+    b, s, n = cfg["budget"], cfg["search"], cfg["notify"]
+    assert (n["review_over_budget"], n["review_score_gap"], n["review_late_days"]) == (1000, 10, 30)
+    edge = b["exceptional_max_total"] + n["review_over_budget"]
+    low = s["min_score"] - n["review_score_gap"]
+    from datetime import date, timedelta
+    late_ok = (date.fromisoformat(s["move_in_latest"]) + timedelta(days=30)).isoformat()
+    late_no = (date.fromisoformat(s["move_in_latest"]) + timedelta(days=31)).isoformat()
+    cases = [
+        (dict(reject=f"дорого (~{edge} Kč разом)", total=edge), True),
+        (dict(reject=f"дорого (~{edge + 1} Kč разом)", total=edge + 1), False),
+        (dict(reject="поза критеріями і не винятковий (60 б.)", score=low), True),
+        (dict(reject="агентство/комісія, а варіант не винятковий (39 б.)", score=low - 1), False),
+        (dict(reject=f"низький бал ({low})", score=low), True),
+        (dict(reject=f"вільна лише з {late_ok}", available=late_ok), True),
+        (dict(reject=f"вільна лише з {late_no}", available=late_no), False),
+        (dict(reject="лише для жінки", score=90), False),
+        (dict(reject="короткострокова оренда («kratkodob»)", total=15000), False),
+        (dict(reject="без можливості прописки"), False),
+        (dict(reject="потрібен trvalý pobyt v ČR"), False),
+        (dict(reject="лише для студентів"), False),
+        (dict(reject="це запит «шукаю», а не пропозиція"), False),
+        (dict(reject="лише для однієї особи («pouze pro jednu osobu»)", score=70), False),
+    ]
+    for row, shown in cases:
+        item = {"status": "rejected", "score": None, "total": None, "available": "", **row}
+        assert table.near_miss(item, cfg) is shown, row["reject"]
+    assert table.near_miss({"status": "sent", "reject": ""}, cfg)

@@ -32,7 +32,8 @@ DEFAULTS: dict = {
     "weights": {"price": 30, "owner": 20, "location": 20, "furniture": 15, "deposit": 15},
     "notify": {"max_per_run": 30, "first_run_top": 30, "max_details_per_run": 250, "with_photo": True,
                "description_chars": 200, "send_log": "first_and_manual", "telegram_min_score": 65, "table_every_hours": 12,
-               "few_candidates": 5, "few_candidates_min_score": 50},
+               "few_candidates": 5, "few_candidates_min_score": 50,
+               "review_over_budget": 1000, "review_score_gap": 10, "review_late_days": 30},
     "telegram_channels": ["sosedi_prague", "arendaprague", "arendavprage"],
     "sources": {"sreality": True, "bezrealitky": True, "ulovdomov": True, "bazos": True, "telegram": True},
 }
@@ -104,6 +105,7 @@ RULES = {
         "send_log": _choice("first_and_manual", "with_new", "off"),
         "telegram_min_score": _int(0, 100), "table_every_hours": _int(0, 168),
         "few_candidates": _int(0, 30), "few_candidates_min_score": _int(0, 100),
+        "review_over_budget": _int(0, 20000), "review_score_gap": _int(0, 100), "review_late_days": _int(0, 365),
     },
     "sources": {k: _bool for k in DEFAULTS["sources"]},
 }

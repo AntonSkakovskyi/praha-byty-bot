@@ -5,13 +5,14 @@
 from __future__ import annotations
 
 import os
+from datetime import date, timedelta
 
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from . import dedupe
+from . import config as config_mod, dedupe
 from .models import Listing
 
 KEEP_DAYS = 14
@@ -60,13 +61,43 @@ def worth_a_look(l: Listing) -> bool:
     return not any(k in (l.reject or "") for k in HOPELESS)
 
 
-def merged(catalog: dict, deadline: str = "") -> list[dict]:
-    """Один рядок на квартиру: копії згорнуті в головний, безнадійні відсіяні не показуються."""
+# «майже прохідні» відсіяні, що йдуть на аркуш «Перевірити очима» (решту не показуємо)
+_OVER_BUDGET = ("дорого",)
+_SCORE_NEAR = ("поза критеріями", "агентство/комісія", "низький бал")
+_LATE = ("вільна лише з",)
+
+
+def near_miss(item: dict, cfg: dict | None = None) -> bool:
+    """Чи показувати рядок: прохідні завжди, відсіяні — лише якщо майже пройшли (межі в config.notify)."""
+    if item.get("status") != "rejected":
+        return True
+    cfg = cfg or config_mod.DEFAULTS
+    b, s, n = cfg["budget"], cfg["search"], {**config_mod.DEFAULTS["notify"], **cfg["notify"]}
+    reason = item.get("reject") or ""
+    if any(k in reason for k in HOPELESS):
+        return False
+    if reason.startswith(_OVER_BUDGET):
+        total = item.get("total")
+        return total is not None and total <= b["exceptional_max_total"] + n["review_over_budget"]
+    if reason.startswith(_SCORE_NEAR):
+        score = item.get("score")
+        return score is not None and score >= s["min_score"] - n["review_score_gap"]
+    if reason.startswith(_LATE):
+        try:
+            limit = date.fromisoformat(s["move_in_latest"]) + timedelta(days=n["review_late_days"])
+            return date.fromisoformat(item.get("available") or "") <= limit
+        except ValueError:
+            return False
+    return False
+
+
+def merged(catalog: dict, deadline: str = "", cfg: dict | None = None) -> list[dict]:
+    """Один рядок на квартиру: копії згорнуті в головний; з відсіяних — лише майже прохідні."""
     groups = dedupe.group(catalog, deadline)
     out = []
     for head, g in groups.items():
         item = dict(catalog[head])
-        if item["status"] == "rejected" and any(k in item["reject"] for k in HOPELESS):
+        if not near_miss(item, cfg):
             continue
         notes = [text for text, _serious in g["notes"]]
         notes += [dedupe.maybe_note(catalog[k]) for k in g["maybe"]]
@@ -77,8 +108,13 @@ def merged(catalog: dict, deadline: str = "") -> list[dict]:
     return out
 
 
-def visible(item: dict) -> bool:
-    return item["status"] != "rejected" or not any(k in item["reject"] for k in HOPELESS)
+def visible(item: dict, cfg: dict | None = None) -> bool:
+    return near_miss(item, cfg)
+
+
+def old_review_count(catalog: dict) -> int:
+    """Скільки рядків було б на «Перевірити очима» за старим правилом (усе, крім HOPELESS) — для порівняння."""
+    return sum(v["status"] == "rejected" and not any(k in v["reject"] for k in HOPELESS) for v in catalog.values())
 
 
 def prune(catalog: dict, now: float) -> dict:

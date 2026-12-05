@@ -254,7 +254,7 @@ def run(dry_run: bool = False) -> None:
         state["pulse_date"] = now_local.date().isoformat()
 
     state["failed"] = {k: v for k, v in failed_before.items() if k not in state["seen"]}
-    fresh_rows = update_catalog(state, log, now)
+    fresh_rows = update_catalog(state, log, now, cfg)
     if not dry_run:
         store.save(state)
     save_reports(log, cfg, state, first_run, dry_run, fresh_rows, now)
@@ -338,7 +338,7 @@ def queued_at(l: Listing, now: float) -> float:
     return l.signals.get("queued_at", now)
 
 
-def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
+def update_catalog(state: dict, log: runlog.RunLog, now: float, cfg: dict | None = None) -> int:
     """Додає результати запуску в накопичувальну таблицю. Повертає кількість нових рядків."""
     catalog = table.prune(state.get("catalog", {}), now)
     found = f"{log.started:%d.%m %H:%M}"
@@ -348,7 +348,7 @@ def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
     for l, status in items:
         old = catalog.get(l.id)
         item = table.row(l, status, old["found"] if old else found, old["ts"] if old else now)
-        fresh += old is None and table.visible(item)
+        fresh += old is None and table.visible(item, cfg)
         catalog[l.id] = item
     state["catalog"] = catalog
     state["table_unsent"] = state.get("table_unsent", 0) + fresh
@@ -380,9 +380,11 @@ def save_reports(log: runlog.RunLog, cfg: dict, state: dict, first_run: bool, dr
     try:
         if not state.get("catalog"):
             return
-        rows = table.merged(state["catalog"], cfg["search"].get("move_in_deadline") or "")
+        rows = table.merged(state["catalog"], cfg["search"].get("move_in_deadline") or "", cfg)
         path = table.write(rows, runlog.DIR, f"{log.started:%Y-%m-%d_%H-%M-%S}")
-        print(f"Таблиця: {path} (+{fresh_rows} нових)")
+        look = sum(x["status"] == "rejected" for x in rows)
+        print(f"Таблиця: {path} (+{fresh_rows} нових). «Перевірити очима»: {look} "
+              f"(за старим правилом було б {table.old_review_count(state['catalog'])} без згортання копій)")
         every = n["table_every_hours"]
         due = bool(every and state.get("table_unsent") and now - state.get("table_sent_at", 0) >= every * 3600)
         if not dry_run and (on_demand or backlog_done or due):
