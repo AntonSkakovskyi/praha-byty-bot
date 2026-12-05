@@ -961,3 +961,41 @@ def test_stale_available_date_without_publish_date():
     assert fresh_pub.reject is None and any("давно минула" in w for w in fresh_pub.warnings)
     recent = (date.today() - timedelta(days=90)).isoformat()
     assert room("Zařízený pokoj.", available_from=recent).reject is None
+
+
+# ---------- дата публікації з кожного джерела ----------
+def test_published_from_sources(monkeypatch):
+    from bot.sources import sreality, ulovdomov
+    a = {"id": "1", "uri": "1-x", "type": "MANUAL_BZR_MAJITEL_PRONAJEM", "disposition": "DISP_1_KK", "price": 14000,
+         "currency": "CZK", "datePosted": 1764936000}
+    assert bezrealitky.normalize(a).published.startswith("2025-12-05")
+    assert "datePosted" in bezrealitky.FIELDS
+    card = BAZOS_HTML.replace('Pronájem bytu 1+1, Praha 4 - Nusle</a></h2>',
+                              'Pronájem bytu 1+1, Praha 4 - Nusle</a></h2><span class=velikost10> - [5.12. 2026]</span>')
+    assert bazos.parse_list(card)[0].published == "2026-12-05"
+    offer = {"status": "ACTIVE", "publishedAt": "2026-12-05T14:30:53", "owner": {"phone": "602222282"}}
+    l = ulovdomov.parse_offer(L(source="ulovdomov"), offer)
+    assert l.published == "2026-12-05T14:30:53" and l.phone == "+420 602 222 282"
+
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"result": {"advert_description": "Byt.", "since": "2026-10-22", "edited": "2026-12-05",
+                                           "user": {"user_phones": [{"phone": "+420222703030"}]}}}
+    monkeypatch.setattr(sreality.http, "request", lambda *a, **k: R())
+    l = sreality.detail_v1(L(id="sreality:1", source="sreality"))
+    assert l.published == "2026-10-22" and l.phone == "+420 222 703 030"
+
+
+def test_published_ago_in_message():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)
+    assert notify.ago("2026-12-05T12:10:00+00:00", now) == "опубліковано 2 год тому"
+    assert notify.ago("2026-12-05T14:50:00+00:00", now) == "опубліковано щойно"
+    assert notify.ago("2026-12-02T10:00:00+00:00", now) == "опубліковано 3 дн. тому"
+    assert notify.ago("2026-12-05", now) == "опубліковано сьогодні"
+    assert notify.ago("2026-12-04", now) == "опубліковано вчора"
+    assert notify.ago("2026-11-20", now) == "опубліковано 15 дн. тому"
+    assert notify.ago(None, now) == "" and notify.ago("bad", now) == ""
+    l = L(disposition="1+kk", rent=14000, published=(datetime.now(timezone.utc) - timedelta(hours=5)).isoformat())
+    assert "🕒 опубліковано 5 год тому" in notify.format_listing(l)

@@ -81,6 +81,7 @@ def _find(property_type: str, max_total: int) -> list[Listing]:
                 title=o.get("title", ""), disposition=disp, rent=int(price),
                 fees=int(fee) if fee is not None else None, agency=with_commission,
                 quarter=(o.get("villagePart") or {}).get("title", ""), is_room=property_type == "room",
+                published=o.get("published") or None,
             ))
         if page >= ((j.get("extraData") or {}).get("totalPages") or 1) or not offers:
             break
@@ -139,6 +140,7 @@ def parse_offer(l: Listing, o: dict) -> Listing:
     if photos:
         l.image = photos[0].get("path") if isinstance(photos[0], dict) else photos[0]
     l.phone = tp.find_phone_in_json(owner or o.get("contact") or {}) or tp.extract_phone(str(p.get("contactPhone") or ""))
+    l.published = o.get("publishedAt") or o.get("published") or l.published
     ready = str(p.get("readyDate") or o.get("availableFrom") or "")
     if re.match(r"\d{4}-\d{2}-\d{2}", ready):
         l.available_from = ready[:10]

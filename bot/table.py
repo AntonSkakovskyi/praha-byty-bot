@@ -32,7 +32,7 @@ COLUMNS = [
     ("Увага з копій", "copy_notes", 45),
     ("Разом Kč/міс", "total", 13), ("При заїзді Kč", "move_in", 13), ("Тип", "kind", 12), ("m²", "area", 6),
     ("Район", "place", 26), ("Вдвох", "two", 13), ("Чому «вдвох»", "two_why", 40), ("Прописка", "registration", 11),
-    ("Меблі", "furnished", 11), ("Вільна з", "available", 12), ("Хто здає", "owner", 11), ("Джерело", "source", 16),
+    ("Меблі", "furnished", 11), ("Вільна з", "available", 12), ("Опубліковано", "published", 12), ("Хто здає", "owner", 11), ("Джерело", "source", 16),
     ("Контакт", "contact", 18), ("Оголошення", "url", 13), ("Фото", "image", 8), ("Попередження", "warnings", 50),
     ("Опис", "description", 80), ("Копії тієї самої квартири", "copies", 70),
 ]
@@ -49,7 +49,7 @@ def row(l: Listing, status: str, found: str, now: float) -> dict:
         "two": TWO.get(sig.get("two"), ""), "two_why": sig.get("two_why", ""),
         "registration": {"yes": "так", "unknown": "невідомо"}.get(sig.get("registration"), ""),
         "furnished": {"yes": "так", "partial": "частково", "no": "ні"}.get(l.furnished, "не вказано"),
-        "available": l.available_from or "", "owner": {False: "власник", True: "агентство"}.get(l.agency, "невідомо"),
+        "available": l.available_from or "", "published": (l.published or "")[:10], "owner": {False: "власник", True: "агентство"}.get(l.agency, "невідомо"),
         "rent": l.rent, "commission": l.commission, "quarter": l.quarter,
         "text": (l.description or "")[:TEXT_CHARS],
         "source": l.source, "contact": l.phone or l.contact or "", "url": l.url, "image": l.image or "",
