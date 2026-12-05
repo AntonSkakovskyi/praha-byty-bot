@@ -381,11 +381,12 @@ def save_reports(log: runlog.RunLog, cfg: dict, state: dict, first_run: bool, dr
     try:
         if not state.get("catalog"):
             return
-        rows = table.merged(state["catalog"], cfg["search"].get("move_in_deadline") or "", cfg)
+        deadline = cfg["search"].get("move_in_deadline") or ""
+        rows = table.merged(state["catalog"], deadline, cfg)
         path = table.write(rows, runlog.DIR, f"{log.started:%Y-%m-%d_%H-%M-%S}")
         look = sum(x["status"] == "rejected" for x in rows)
         print(f"Таблиця: {path} (+{fresh_rows} нових). «Перевірити очима»: {look} "
-              f"(за старим правилом було б {table.old_review_count(state['catalog'])} без згортання копій)")
+              f"(за старим правилом було б {table.old_review_count(state['catalog'], deadline)})")
         every = n["table_every_hours"]
         due = bool(every and state.get("table_unsent") and now - state.get("table_sent_at", 0) >= every * 3600)
         if not dry_run and (on_demand or backlog_done or due):

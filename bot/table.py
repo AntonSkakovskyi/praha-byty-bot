@@ -112,9 +112,10 @@ def visible(item: dict, cfg: dict | None = None) -> bool:
     return near_miss(item, cfg)
 
 
-def old_review_count(catalog: dict) -> int:
+def old_review_count(catalog: dict, deadline: str = "") -> int:
     """Скільки рядків було б на «Перевірити очима» за старим правилом (усе, крім HOPELESS) — для порівняння."""
-    return sum(v["status"] == "rejected" and not any(k in v["reject"] for k in HOPELESS) for v in catalog.values())
+    return sum(catalog[h]["status"] == "rejected" and not any(k in catalog[h]["reject"] for k in HOPELESS)
+               for h in dedupe.group(catalog, deadline))
 
 
 def prune(catalog: dict, now: float) -> dict:

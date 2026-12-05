@@ -16,7 +16,7 @@ KEEP_FILES = 50  # локально не накопичуємо безкінеч
 
 # причини, які варто перевірити очима: бот міг помилитися
 BORDERLINE = ("лише для", "дорого", "прописк", "вільна лише", "поза критеріями", "агентство/комісія",
-              "низький бал", "короткострокова", "район невідомий", "визначити ціну", "вдвох")
+              "низький бал", "короткострокова", "район невідомий", "визначити ціну", "вдвох", "trvalý pobyt")
 
 STATUS = {"sent": "✅ надіслано", "queued": "⏳ у черзі", "table": "📊 лише в таблиці"}
 BREAKDOWN = {"price": "ціна", "owner": "власник", "location": "район", "furniture": "меблі", "deposit": "застава"}
@@ -102,7 +102,8 @@ class RunLog:
         rest = [l for l in self.rejected if l not in border]
         out += ["", f"## Відсіяні, які варто перевірити очима ({len(border)})"]
         for l in border:
-            out += ["", f"### ✗ {l.reject}", self._facts(l), f"- {l.url}",
+            said = l.signals.get("registration_phrase")
+            out += ["", f"### ✗ {l.reject}", self._facts(l)] + ([f"- Фраза: «{said}»"] if said else []) + [f"- {l.url}",
                     f"- Опис: {_one_line(l.description, 700) or '—'}"]
         out += ["", f"## Інші відсіяні ({len(rest)})", ""]
         out += [f"- {l.reject} · {_one_line(l.title, 80)} · {l.url}" for l in rest]
