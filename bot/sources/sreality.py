@@ -24,6 +24,17 @@ def _url(hash_id, disp: str) -> str:
     return f"https://www.sreality.cz/detail/pronajem/byt/{slug}/praha/{hash_id}".replace("%2B", "+")
 
 
+# без параметра розміру сервер картинок (sdn.cz) відповідає 401, і Telegram не може завантажити фото
+IMAGE_PARAMS = "?fl=res,1200,1200,1|shr,,20|jpg,80"  # як у og:image сторінки оголошення
+
+
+def image_url(u: str) -> str:
+    u = ("https:" + u) if u.startswith("//") else u
+    if "sdn.cz/" in u and "?" not in u:
+        u += IMAGE_PARAMS
+    return u
+
+
 def _fees_from(text: str) -> int | None:
     if not text:
         return None
@@ -72,6 +83,8 @@ def detail_v1(l: Listing) -> Listing | None:
     l.fees = _fees_from(fees_text)
     l.area = d.get("usable_area") or d.get("floor_area")
     l.commission = d.get("commission") or None
+    if d.get("tenant_not_pay_commission"):
+        l.signals["tenant_no_commission"] = True  # посередник є, але орендар комісію не платить
     furn = ((d.get("furnished") or {}).get("name") or "").lower()
     l.furnished = "yes" if furn.startswith("ano") else "partial" if "část" in furn else "no" if furn.startswith("ne") else None
     if d.get("ready_date"):
@@ -81,8 +94,11 @@ def detail_v1(l: Listing) -> Listing | None:
         first = imgs[0]
         u = first.get("url") or first.get("advert_image_sdn_url") if isinstance(first, dict) else first
         if u:
-            l.image = ("https:" + u) if str(u).startswith("//") else str(u)
-    l.phone = tp.find_phone_in_json({k: v for k, v in d.items() if k != "advert_description"})
+            l.image = image_url(str(u))
+    l.published = str(d["since"])[:10] if d.get("since") else l.published
+    # телефон: спершу контакт продавця (user.user_phones), потім будь-що в даних оголошення
+    l.phone = (tp.find_phone_in_json((d.get("user") or {}).get("user_phones") or [])
+               or tp.find_phone_in_json({k: v for k, v in d.items() if k != "advert_description"}))
     return l
 
 

@@ -25,7 +25,7 @@ DISP = {
 
 FIELDS = """id uri title type disposition surface price charges serviceCharges utilityCharges
   deposit fee currency address(locale:CS) street cityDistrict(locale:CS) equipped description
-  serviceChargesNote utilityChargesNote availableFrom roommate reserved broker{id}
+  serviceChargesNote utilityChargesNote availableFrom datePosted roommate reserved broker{id}
   publicImages(limit:1){url(filter:RECORD_MAIN)}"""
 
 QUERY = (
@@ -81,7 +81,15 @@ def normalize(a: dict) -> Listing:
         description=(a.get("description") or "") + ("\n" + notes if notes else ""),
         is_room=is_room,
         image=((a.get("publicImages") or [{}])[0] or {}).get("url"),
+        published=_datetime(a.get("datePosted")),
     )
+
+
+def _datetime(v) -> str | None:
+    """datePosted — unix time; повертаємо ISO з часовим поясом."""
+    if isinstance(v, (int, float)) and v > 0:
+        return datetime.fromtimestamp(v, tz=timezone.utc).isoformat()
+    return str(v) if v else None
 
 
 def fetch(max_total: int) -> list[Listing]:

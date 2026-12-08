@@ -16,7 +16,7 @@ KEEP_FILES = 50  # локально не накопичуємо безкінеч
 
 # причини, які варто перевірити очима: бот міг помилитися
 BORDERLINE = ("лише для", "дорого", "прописк", "вільна лише", "поза критеріями", "агентство/комісія",
-              "низький бал", "короткострокова", "район невідомий", "визначити ціну", "вдвох")
+              "низький бал", "короткострокова", "район невідомий", "визначити ціну", "вдвох", "trvalý pobyt")
 
 STATUS = {"sent": "✅ надіслано", "queued": "⏳ у черзі", "table": "📊 лише в таблиці"}
 BREAKDOWN = {"price": "ціна", "owner": "власник", "location": "район", "furniture": "меблі", "deposit": "застава"}
@@ -57,11 +57,24 @@ class RunLog:
         self.other: list[tuple[Listing, str]] = []
         self.errors: list[str] = []
         self.copies: list[tuple[Listing, str]] = []  # (копія, посилання на головне)
+        self.removed: list[Listing] = []  # уже надіслані, які зняли з сайту (повідомлення відредаговано)
+
+    def registration_split(self) -> str:
+        """Прописка серед прохідних і скільки відсіяно через неї."""
+        reg = Counter(l.signals.get("registration", "unknown") for l, _ in self.passed)
+        no = sum((l.reject or "").startswith("без можливості прописки") for l in self.rejected)
+        need = sum((l.reject or "").startswith("потрібен trvalý pobyt") for l in self.rejected)
+        return (f"Прописка серед прохідних: так {reg['yes']}, невідомо {reg['unknown']}; "
+                f"відсіяно «без прописки» {no}, «потрібен trvalý pobyt» {need}")
 
     def render(self) -> str:
         out = [f"# Звіт запуску — {self.started:%d.%m.%Y %H:%M} ({self.started.tzname()})", ""]
         out += ["## Джерела", "", "| Джерело | Отримано |", "|---|---|"]
         out += [f"| {k} | {v} |" for k, v in self.sources.items() if not k.startswith("_")]
+        tg = self.sources.get("_tg") or {}
+        if tg:
+            out += ["", "## Telegram-канали", "", "| Канал | Оголошень | Чому стільки |", "|---|---|---|"]
+            out += [f"| {k} | {self.sources.get(k)} | {why} |" for k, why in tg.items()]
         count = Counter(s for _, s in self.passed)
         out += ["", "## Підсумок", "",
                 f"- Зібрано: {self.collected}, з них ще не оброблених ботом: {self.new}"
@@ -71,6 +84,9 @@ class RunLog:
                 " (разом із чергою з минулих запусків)",
                 f"- Надіслано: {count['sent']}, у черзі: {count['queued']}, лише в таблиці: {count['table']}",
                 f"- Відсіяно після перевірки: {len(self.rejected)}",
+                f"- Уже надіслані, які зняли з сайту (повідомлення в чаті позначено): {len(self.removed)}"
+                + ("".join(f"\n  - {l.url}" for l in self.removed)),
+                f"- {self.registration_split()}",
                 f"- Ще не перевірено (наступні запуски): {sum(self.not_checked.values())}"
                 + (f" — {dict(self.not_checked)}" if self.not_checked else "")]
         if self.errors:
@@ -89,7 +105,8 @@ class RunLog:
         rest = [l for l in self.rejected if l not in border]
         out += ["", f"## Відсіяні, які варто перевірити очима ({len(border)})"]
         for l in border:
-            out += ["", f"### ✗ {l.reject}", self._facts(l), f"- {l.url}",
+            said = l.signals.get("registration_phrase")
+            out += ["", f"### ✗ {l.reject}", self._facts(l)] + ([f"- Фраза: «{said}»"] if said else []) + [f"- {l.url}",
                     f"- Опис: {_one_line(l.description, 700) or '—'}"]
         out += ["", f"## Інші відсіяні ({len(rest)})", ""]
         out += [f"- {l.reject} · {_one_line(l.title, 80)} · {l.url}" for l in rest]

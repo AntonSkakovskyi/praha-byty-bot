@@ -10,7 +10,7 @@ import time
 import traceback
 from dataclasses import asdict, fields
 
-from . import analyze, dedupe, http, notify, runlog, store, table
+from . import analyze, dedupe, http, notify, pulse, runlog, store, table
 from . import config as config_mod
 from .models import Listing
 from .sources import bazos, bezrealitky, sreality, telegram, ulovdomov
@@ -21,6 +21,13 @@ PAGED_SOURCES = {"sreality", "ulovdomov", "bazos"}
 QUEUE_KEEP_DAYS = 3
 BASELINE_PER_RUN = 10  # поки перевіряється стара «база», у чат іде небагато
 SEND_PAUSE = 3.2  # Telegram: ~20 повідомлень на хвилину в групу
+SEND_BUDGET = 8 * 60  # стільки секунд за запуск на надсилання; що не встигло — у чергу (лімит job 30 хв)
+# перевірка вже надісланих: знято з сайту → редагуємо повідомлення в чаті
+SENT_KEEP_DAYS = 30
+REMOVED_AFTER_MISSES = 2       # стільки запусків поспіль немає в списку сайту — тоді перевіряємо
+REMOVED_CHECKS_PER_RUN = 25    # не більше стількох сторінок на перевірку за запуск
+CONFIRM_BY_PAGE = {"sreality", "ulovdomov", "bazos"}  # тут сторінка сама каже, що оголошення зняте
+SOURCE_MODULES = {"sreality": sreality, "bezrealitky": bezrealitky, "ulovdomov": ulovdomov, "bazos": bazos}
 BROKEN_AFTER = 5  # стільки помилок відкриття поспіль — і це джерело пропускаємо до наступного запуску
 
 
@@ -42,15 +49,22 @@ def collect(cfg: dict, state: dict, report: dict) -> tuple[list[Listing], dict]:
         jobs.append(("ulovdomov", ulovdomov, lambda: ulovdomov.fetch(max_total)))
     if on.get("bazos"):
         jobs.append(("bazos", bazos, lambda: bazos.fetch(max_total)))
+    tg_last = state.setdefault("tg_last_id", {})
     if on.get("telegram"):
         for ch in cfg.get("telegram_channels") or []:
-            jobs.append((f"tg:@{ch}", telegram, lambda ch=ch: telegram.fetch_channel(ch)))
+            jobs.append((f"tg:@{ch}", telegram, lambda ch=ch: telegram.fetch_channel(ch, tg_last.get(ch, 0))))
 
     items, modules = [], {}
     for name, mod, fn in jobs:
         try:
             got = fn()
             report[name] = len(got)
+            if name.startswith("tg:@"):
+                ch = name[4:]
+                stats = telegram.last_stats.pop(ch, None)
+                if stats:
+                    report.setdefault("_tg", {})[name] = telegram.describe(ch, stats)
+                    tg_last[ch] = max(tg_last.get(ch, 0), stats["newest_id"])
             for l in got:
                 modules[l.id] = mod
             items += got
@@ -80,6 +94,9 @@ def quick_reject(l: Listing, cfg: dict) -> str | None:
 def run(dry_run: bool = False) -> None:
     cfg, cfg_errors = config_mod.load()
     state = store.load()
+    if os.getenv("RUN_MODE") == "reset":
+        # почати спочатку, але памʼятати надіслані повідомлення, щоб і далі позначати зняті
+        state = {"seen": {}, "errors": {}, "sent_msgs": state.get("sent_msgs", {})}
     if cfg_errors:
         print("Помилки в config.yaml:\n" + "\n".join(cfg_errors))
     # про помилки в конфігу пишемо в Telegram один раз (поки текст помилок не зміниться)
@@ -100,6 +117,8 @@ def run(dry_run: bool = False) -> None:
 
     items, modules = collect(cfg, state, report)
     log.sources, log.collected = report, len(items)
+    for name, why in report.get("_tg", {}).items():
+        print(f"{name}: {report[name]} — {why}")
     queued = load_queue(state, now)
     queued_ids = {l.id for l in queued}
     new = [l for l in items if l.id not in state["seen"] and l.id not in queued_ids]
@@ -176,12 +195,15 @@ def run(dry_run: bool = False) -> None:
     pool, table_only = split_for_chat(everything, n)
     # «база» — те, що вже висіло на сайтах на момент першого запуску; вона перевіряється кілька запусків
     baseline = first_run or state.get("baseline", False)
-    if first_run:
+    send_all = baseline and n["first_run_top"] == 0  # після reset — у чат усе, що підходить
+    if send_all:
+        limit = len(pool)
+    elif first_run:
         limit = n["first_run_top"]
     else:
         limit = min(BASELINE_PER_RUN, n["max_per_run"]) if baseline else n["max_per_run"]
     to_send, rest = pool[:limit], pool[limit:]
-    if baseline:  # стару базу не ставимо в чергу, щоб не завалити чат: вона вся в таблиці
+    if baseline and not send_all:  # стару базу не ставимо в чергу, щоб не завалити чат: вона вся в таблиці
         table_only += rest
         rest = []
     # зламане джерело не повинно вічно тримати бота в режимі «перевіряю стару базу»
@@ -189,17 +211,22 @@ def run(dry_run: bool = False) -> None:
     state["baseline"] = baseline and waiting_for_cap > 0
 
     if first_run:
-        lines = ["🤖 <b>Бот запущено!</b> Ось що він бачить зараз:"]
+        title = ("🔄 <b>Reset виконано: бот почав спочатку.</b>" if os.getenv("RUN_MODE") == "reset"
+                 else "🤖 <b>Бот запущено!</b>")
+        lines = [f"{title} Ось що він бачить зараз:"]
+        tg = report.get("_tg", {})
         for k, v in report.items():
             if not k.startswith("_"):
-                lines.append(f"• {k}: {v}")
-        lines.append(f"\nПідходить із перевірених: {len(everything)}. Зараз надсилаю {len(to_send)} найкращих.")
+                lines.append(f"• {k}: {v}" + (f" ({html.escape(tg[k])})" if k in tg else ""))
+        what = f"усі {len(to_send)}, що підходять для чату" if send_all else f"{len(to_send)} найкращих"
+        lines.append(f"\nПідходить із перевірених: {len(everything)}. Зараз надсилаю {what}.")
         if table_only:
             lines.append(f"Решта {len(table_only)} — у таблиці (у чат ідуть найкращі, з балом від "
                          f"{n['telegram_min_score']}; коли таких мало — і слабші).")
         if log.not_checked:
-            lines.append(f"Ще {sum(log.not_checked.values())} оголошень перевірю в наступних запусках "
-                         f"(у чат до {BASELINE_PER_RUN} найкращих за запуск, решта в таблиці).")
+            later = ("усе, що підійде, теж прийде в чат" if send_all
+                     else f"у чат до {BASELINE_PER_RUN} найкращих за запуск, решта в таблиці")
+            lines.append(f"Ще {sum(log.not_checked.values())} оголошень перевірю в наступних запусках ({later}).")
         send(dry_run, "\n".join(lines))
     for alert in report.get("_alerts", []):
         send(dry_run, f"⚠️ Джерело не працює вже {ERROR_ALERT_AFTER} запуски поспіль:\n{alert}\n"
@@ -214,7 +241,12 @@ def run(dry_run: bool = False) -> None:
     broken_alerted[:] = [x for x in broken_alerted if x in broken or x not in worked]
 
     failed: list[Listing] = []
-    for l in to_send:
+    sent_msgs = state.setdefault("sent_msgs", {})
+    send_started = time.time()
+    for i, l in enumerate(to_send):
+        if time.time() - send_started > SEND_BUDGET:
+            rest = to_send[i:] + rest  # не встигли — підуть наступним запуском
+            break
         if dry_run:
             print("--- DRY RUN ---")
             print((f"[фото: {l.image}]\n" if l.image else "") + notify.format_listing(l, n["description_chars"]) + f"\n[кнопка: {l.url}]\n")
@@ -223,6 +255,8 @@ def run(dry_run: bool = False) -> None:
             if not ok and notify.configured():
                 failed.append(l)
                 continue
+            if isinstance(ok, dict) and ok.get("msg"):
+                sent_msgs[l.id] = {**ok, "ts": now, "missing": 0, "listing": _slim(l)}
             if notify.configured():
                 time.sleep(SEND_PAUSE)
         log.passed.append((l, "sent"))
@@ -236,11 +270,84 @@ def run(dry_run: bool = False) -> None:
     if rest and any(l.id not in queued_ids for l in rest):
         send(dry_run, f"…ще {len(waiting)} варіантів у черзі, прийдуть у наступних запусках.")
 
+    if n.get("check_removed", True):
+        check_removed(state, items, report, cfg, now, log, dry_run)
+
+    print(log.registration_split())
+    sent_now = sum(status == "sent" for _, status in log.passed)
+    pulse.record(state, now, pulse.run_kind(), log.new, sent_now, report)
+    now_local = pulse.local_now()
+    if not first_run and pulse.due(state, now_local):
+        send(dry_run, pulse.text(state, now))
+        state["pulse_date"] = now_local.date().isoformat()
+
     state["failed"] = {k: v for k, v in failed_before.items() if k not in state["seen"]}
-    fresh_rows = update_catalog(state, log, now)
+    fresh_rows = update_catalog(state, log, now, cfg)
     if not dry_run:
         store.save(state)
     save_reports(log, cfg, state, first_run, dry_run, fresh_rows, now)
+
+
+def _slim(l: Listing) -> dict:
+    """Що зберегти про надіслане, щоб перемалювати повідомлення (без довгого опису)."""
+    data = asdict(l)
+    data["description"] = (l.description or "")[:600]
+    return data
+
+
+def check_removed(state: dict, items: list[Listing], report: dict, cfg: dict, now: float,
+                  log: runlog.RunLog, dry_run: bool) -> None:
+    """Знаходить уже надіслані оголошення, яких більше немає на сайті, і позначає їх у чаті.
+
+    Спершу дивимось, чи оголошення є в сьогоднішньому списку сайту. Якщо його немає кілька запусків
+    поспіль, відкриваємо саму сторінку (Sreality, UlovDomov, Bazoš): сайт прямо скаже, що його зняли.
+    Bezrealitky віддає повний список Праги, тому там достатньо відсутності в списку
+    (це означає «знято або зарезервовано»). Telegram-пости не перевіряємо.
+    """
+    sent = state.setdefault("sent_msgs", {})
+    for key in [k for k, v in sent.items() if now - v.get("ts", now) > SENT_KEEP_DAYS * 86400]:
+        del sent[key]
+    present = {l.id for l in items}
+    fetched = {k for k, v in report.items() if not k.startswith("_") and isinstance(v, int) and v > 0}
+    names = {f.name for f in fields(Listing)}
+    checks = 0
+    when = f"{runlog._now():%d.%m %H:%M}"
+    for lid, rec in sent.items():
+        src = (rec.get("listing") or {}).get("source", "")
+        if rec.get("removed") or src not in SOURCE_MODULES or src not in fetched:
+            continue  # TG-пости, або сайт цього разу не відповів — нічого не вирішуємо
+        if lid in present:
+            rec["missing"] = 0
+            continue
+        rec["missing"] = rec.get("missing", 0) + 1
+        if rec["missing"] < REMOVED_AFTER_MISSES:
+            continue
+        l = Listing(**{k: v for k, v in rec["listing"].items() if k in names})
+        why = "знято або зарезервовано"
+        if src in CONFIRM_BY_PAGE:
+            if checks >= REMOVED_CHECKS_PER_RUN:
+                continue
+            checks += 1
+            try:
+                still = SOURCE_MODULES[src].detail(copy.deepcopy(l))
+                http.polite_pause(0.3)
+            except Exception as e:  # noqa: BLE001 — не впевнені, тож не чіпаємо
+                print(f"recheck {lid}: {e}")
+                continue
+            if still is not None:
+                rec["missing"] = 0  # просто випало зі списку (ціна, сторінки) — оголошення живе
+                continue
+            why = "знято"
+        if dry_run:
+            print(f"--- DRY RUN --- позначив би знятим: {l.url}")
+            continue
+        if notify.mark_removed(l, rec, when, why, cfg["notify"]["description_chars"]):
+            rec["removed"] = now
+            log.removed.append(l)
+            row = (state.get("catalog") or {}).get(lid)
+            if row:
+                row["status"] = "removed"
+            time.sleep(0.5)
 
 
 def split_for_chat(ranked: list[Listing], n: dict) -> tuple[list[Listing], list[Listing]]:
@@ -321,7 +428,7 @@ def queued_at(l: Listing, now: float) -> float:
     return l.signals.get("queued_at", now)
 
 
-def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
+def update_catalog(state: dict, log: runlog.RunLog, now: float, cfg: dict | None = None) -> int:
     """Додає результати запуску в накопичувальну таблицю. Повертає кількість нових рядків."""
     catalog = table.prune(state.get("catalog", {}), now)
     found = f"{log.started:%d.%m %H:%M}"
@@ -331,7 +438,7 @@ def update_catalog(state: dict, log: runlog.RunLog, now: float) -> int:
     for l, status in items:
         old = catalog.get(l.id)
         item = table.row(l, status, old["found"] if old else found, old["ts"] if old else now)
-        fresh += old is None and table.visible(item)
+        fresh += old is None and table.visible(item, cfg)
         catalog[l.id] = item
     state["catalog"] = catalog
     state["table_unsent"] = state.get("table_unsent", 0) + fresh
@@ -363,9 +470,12 @@ def save_reports(log: runlog.RunLog, cfg: dict, state: dict, first_run: bool, dr
     try:
         if not state.get("catalog"):
             return
-        rows = table.merged(state["catalog"], cfg["search"].get("move_in_deadline") or "")
+        deadline = cfg["search"].get("move_in_deadline") or ""
+        rows = table.merged(state["catalog"], deadline, cfg)
         path = table.write(rows, runlog.DIR, f"{log.started:%Y-%m-%d_%H-%M-%S}")
-        print(f"Таблиця: {path} (+{fresh_rows} нових)")
+        look = sum(x["status"] == "rejected" for x in rows)
+        print(f"Таблиця: {path} (+{fresh_rows} нових). «Перевірити очима»: {look} "
+              f"(за старим правилом було б {table.old_review_count(state['catalog'], deadline)})")
         every = n["table_every_hours"]
         due = bool(every and state.get("table_unsent") and now - state.get("table_sent_at", 0) >= every * 3600)
         if not dry_run and (on_demand or backlog_done or due):
