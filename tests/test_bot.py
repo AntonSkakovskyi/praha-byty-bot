@@ -162,6 +162,9 @@ def test_main_flow_dry_run(monkeypatch, tmp_path, capsys):
     from bot.sources import sreality, ulovdomov
 
     monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    cfg, _ = config.load("config.yaml")
+    cfg["search"]["agency_min_score"] = 65  # тест перевіряє логіку, а не поточні пороги з config.yaml
+    monkeypatch.setattr(config, "load", lambda *a: (cfg, []))
     good = L(id="bezrealitky:1", title="Pronájem bytu 1+kk 30 m²", disposition="1+kk", rent=14000, fees=3000,
              energy_included=True, agency=False, furnished="yes", quarter="Žižkov", district="Praha 3",
              description="Možnost trvalého pobytu.")
