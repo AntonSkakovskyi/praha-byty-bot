@@ -211,7 +211,9 @@ def run(dry_run: bool = False) -> None:
     state["baseline"] = baseline and waiting_for_cap > 0
 
     if first_run:
-        lines = ["🤖 <b>Бот запущено!</b> Ось що він бачить зараз:"]
+        title = ("🔄 <b>Reset виконано: бот почав спочатку.</b>" if os.getenv("RUN_MODE") == "reset"
+                 else "🤖 <b>Бот запущено!</b>")
+        lines = [f"{title} Ось що він бачить зараз:"]
         tg = report.get("_tg", {})
         for k, v in report.items():
             if not k.startswith("_"):

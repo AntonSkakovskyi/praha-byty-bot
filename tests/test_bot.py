@@ -1231,3 +1231,38 @@ def test_bazos_redirect_means_removed(monkeypatch):
     monkeypatch.setattr(bazos.http, "request", lambda *a, **k: R())
     l = L(id="bazos:123", source="bazos", url="https://reality.bazos.cz/inzerat/123/x.php")
     assert bazos.detail(l) is None
+
+
+# ---------- фото: Sreality без параметра розміру віддає 401; запасне завантаження файлом ----------
+def test_sreality_image_gets_size_params():
+    from bot.sources import sreality
+    u = sreality.image_url("//d18-a.sdn.cz/d_18/c_img_qI_B/abc/7e42.jpeg")
+    assert u.startswith("https://d18-a.sdn.cz/") and u.endswith(sreality.IMAGE_PARAMS)
+    keep = "https://d18-a.sdn.cz/x.jpeg?fl=res,400,300,3|shr,,20|jpg,90"
+    assert sreality.image_url(keep) == keep and sreality.image_url("https://other/x.jpg") == "https://other/x.jpg"
+
+
+def test_photo_uploaded_when_telegram_cannot_fetch_url(monkeypatch):
+    calls = []
+
+    def fake_call(method, payload, file_path=None, files=None):
+        calls.append((method, bool(files)))
+        if method == "sendPhoto" and not files:
+            return None  # «failed to get HTTP URL content»
+        return {"message_id": 77}
+
+    class R:
+        ok, status_code, content, headers = True, 200, b"\xff\xd8jpeg", {"content-type": "image/jpeg"}
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    monkeypatch.setattr(notify, "_call", fake_call)
+    monkeypatch.setattr(notify.http, "request", lambda *a, **k: R())
+    l = L(disposition="1+kk", rent=14000, image="https://img.example/x.jpg")
+    assert notify.send_listing(l) == {"msg": 77, "photo": True}
+    assert calls == [("sendPhoto", False), ("sendPhoto", True)]
+
+    R.ok, R.status_code, R.headers = False, 401, {"content-type": "text/html"}
+    calls.clear()
+    assert notify.send_listing(l) == {"msg": 77, "photo": False}  # фото так і не вийшло — текстом
+    assert calls == [("sendPhoto", False), ("sendMessage", False)]

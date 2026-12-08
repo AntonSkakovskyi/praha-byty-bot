@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -139,12 +140,14 @@ def _post(method: str, payload: dict, file_path: str | None = None) -> bool:
     return _call(method, payload, file_path) is not None
 
 
-def _call(method: str, payload: dict, file_path: str | None = None):
+def _call(method: str, payload: dict, file_path: str | None = None, files: dict | None = None):
     """Запит у Telegram; повертає result або None. При 429 чекає стільки, скільки просить Telegram."""
     url = f"https://api.telegram.org/bot{os.getenv('TELEGRAM_BOT_TOKEN')}/{method}"
     for attempt in range(4):
         try:
-            if file_path:
+            if files:
+                r = http.session.post(url, data=payload, files=files, timeout=60)
+            elif file_path:
                 with open(file_path, "rb") as f:
                     r = http.session.post(url, data=payload, files={"document": f}, timeout=60)
             else:
@@ -207,13 +210,35 @@ def send_listing(l: Listing, with_photo: bool = True, description_chars: int = 2
         caption = format_listing(l, description_chars, CAPTION_LIMIT)
         res = _call("sendPhoto", {"chat_id": chat, "photo": l.image, "caption": caption,
                                   "parse_mode": "HTML", "reply_markup": _keyboard(l)})
+        if res is None:  # Telegram не зміг завантажити фото за посиланням — пробуємо самі й надсилаємо файлом
+            res = _upload_photo(chat, l, caption)
         if res is not None:
             return _sent(res, True)
-        # фото не завантажилося — шлемо текстом
+        # фото так і не вийшло — шлемо текстом
     res = _call("sendMessage", {"chat_id": chat, "text": format_listing(l, description_chars),
                                 "parse_mode": "HTML", "disable_web_page_preview": True,
                                 "reply_markup": _keyboard(l)})
     return _sent(res, False) if res is not None else False
+
+
+PHOTO_MAX_BYTES = 10 * 1024 * 1024  # ліміт Telegram на фото
+
+
+def _upload_photo(chat: str, l: Listing, caption: str):
+    """Завантажує фото сами і шле його файлом. None, якщо не вийшло."""
+    try:
+        r = http.request("GET", l.image, retries=1, headers={"Referer": l.url})
+    except Exception as e:  # noqa: BLE001
+        print(f"фото не завантажилось: {type(e).__name__}")
+        return None
+    kind = r.headers.get("content-type", "")
+    if not r.ok or not kind.startswith("image/") or not r.content or len(r.content) > PHOTO_MAX_BYTES:
+        print(f"фото не завантажилось: HTTP {r.status_code} {kind}")
+        return None
+    payload = {"chat_id": chat, "caption": caption, "parse_mode": "HTML",
+               "reply_markup": json.dumps(_keyboard(l), ensure_ascii=False)}
+    ext = "png" if "png" in kind else "webp" if "webp" in kind else "jpg"
+    return _call("sendPhoto", payload, files={"photo": (f"photo.{ext}", r.content, kind)})
 
 
 def _sent(res, photo: bool) -> dict:
