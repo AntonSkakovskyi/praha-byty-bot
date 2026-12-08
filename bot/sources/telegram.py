@@ -14,6 +14,10 @@ from .. import http, textparse as tp
 from ..models import Listing
 
 
+# анонси в каналах ведуть сюди; там повний опис і поля «Стоимость / Залог / Площадь…»
+FULL_TEXT_SITES = re.compile(r"^https?://(www\.)?inzerko\.cz/show/", re.I)
+INZERKO_FIELDS = {"Стоимость", "Залог", "Арендодатель", "Адрес", "Площадь", "Тип жилья", "Мебель",
+                  "Пометка к цене", "Тип объявления", "Свободно с", "Коммунальные услуги"}
 MAX_AGE_DAYS = 21
 MAX_PAGES = 5
 MIN_TEXT = 40
@@ -93,6 +97,7 @@ def parse_page(html: str, channel: str, last_id: int = 0, stats: dict | None = N
             m = re.search(r"url\(['\"]?(.*?)['\"]?\)", wrap["style"])
             image = m.group(1) if m else None
         disp = tp.disposition_from_text(text)
+        more = next((a["href"] for a in msg.select("a[href]") if FULL_TEXT_SITES.match(a["href"])), None)
         stats["parsed"] += 1
         out.append(Listing(
             id=f"tg:{post}", source=f"tg:@{channel}", url=f"https://t.me/{post}",
@@ -100,7 +105,7 @@ def parse_page(html: str, channel: str, last_id: int = 0, stats: dict | None = N
             commission=p["commission"], description=text, is_room=disp == "pokoj",
             district="Praha",  # канали празькі; точний район шукаємо в тексті
             image=image, contact=tp.extract_tg_user(text, {channel.lower()}),
-            published=posted.isoformat() if posted else None,
+            published=posted.isoformat() if posted else None, more_url=more,
         ))
     has_more = soup.select_one("a.tme_messages_more[data-before]") is not None
     return out, stats, min_id, oldest, has_more
@@ -148,5 +153,77 @@ def describe(channel: str, stats: dict, now: datetime | None = None) -> str:
     return text
 
 
+def parse_inzerko(html: str) -> tuple[dict, str, str | None]:
+    """(поля «назва: значення», опис, фото) зі сторінки inzerko.cz/show/… (?locale=ru)."""
+    soup = BeautifulSoup(html, "html.parser")
+    fields = {}
+    for label in soup.select("li span.text-gray-500"):
+        key = label.get_text(" ", strip=True).rstrip(":").strip()
+        value = label.find_next_sibling("span")
+        if key and value:
+            fields[key] = value.get_text(" ", strip=True)
+    text = soup.get_text("\n", strip=True)
+    m = re.search(r"Тип объявления:\s*\n?\s*([^\n]+)", text)
+    if m:
+        fields.setdefault("Тип объявления", m.group(1).strip())
+    desc = ""
+    head = next((h for h in soup.select("h2") if "Описание" in h.get_text()), None)
+    if head:
+        block = head.find_next_sibling()
+        desc = block.get_text("\n", strip=True) if block else ""
+    image = soup.select_one('meta[property="og:image"]')
+    return fields, desc, image.get("content") if image else None
+
+
+def _kc(value: str | None) -> int | None:
+    digits = re.sub(r"[^0-9]", "", value or "")
+    return int(digits) if digits and 500 <= int(digits) <= 200000 else None
+
+
 def detail(l: Listing) -> Listing:
+    """Анонс у каналі урізаний: якщо є посилання на повне оголошення, беремо текст і поля звідти."""
+    if not l.more_url:
+        return l
+    url = l.more_url.split("?")[0] + "?locale=ru"
+    try:
+        r = http.request("GET", url)
+        if r.status_code in (404, 410):
+            l.warnings.append("повне оголошення на inzerko.cz уже зняте")
+            return l
+        r.raise_for_status()
+        fields, desc, image = parse_inzerko(r.text)
+    except Exception as e:  # noqa: BLE001 — анонс у каналі все одно лишається
+        print(f"inzerko {url}: {e}")
+        l.warnings.append("не вдалося відкрити повне оголошення — оцінка за коротким анонсом")
+        return l
+    http.polite_pause(0.3)
+    if not desc and not fields:
+        return l
+    facts = "\n".join(f"{k}: {v}" for k, v in fields.items() if k in INZERKO_FIELDS)
+    l.description = "\n".join(x for x in (desc or l.description, facts) if x)
+    l.signals["full_text"] = url.split("?")[0]
+    rent = _kc(fields.get("Стоимость"))
+    if rent:
+        l.rent = rent
+    l.deposit = _kc(fields.get("Залог")) or l.deposit
+    try:
+        area = float(re.sub(r"[^0-9.,]", "", fields.get("Площадь", "")).replace(",", ".") or 0)
+        l.area = area or l.area
+    except ValueError:
+        pass
+    kind = fields.get("Тип жилья", "").lower()
+    if "комнат" in kind:
+        l.is_room, l.disposition = True, "pokoj"
+    elif not l.disposition:
+        l.disposition = tp.disposition_from_text(l.title + " " + l.description)
+    furn = fields.get("Мебель", "").lower()
+    l.furnished = {"да": "yes", "частично": "partial", "нет": "no"}.get(furn, l.furnished)
+    landlord = fields.get("Арендодатель", "").lower()
+    if landlord.startswith("частн"):
+        l.agency = False if l.agency is None else l.agency
+    elif landlord:
+        l.agency = True
+    if fields.get("Адрес") and not l.quarter:
+        l.quarter = fields["Адрес"]
+    l.image = l.image or image
     return l

@@ -30,6 +30,7 @@ class Listing:
     contact: str | None = None   # інший контакт (@username у Telegram, e-mail)
     image: str | None = None     # URL першого фото
     published: str | None = None  # коли опубліковано (ISO дата / дата й час), якщо джерело дає
+    more_url: str | None = None   # повний текст оголошення деінде (TG-анонс → inzerko.cz)
     # --- заповнює analyze ---
     total: int | None = None
     total_note: str = ""

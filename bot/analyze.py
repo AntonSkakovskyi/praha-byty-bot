@@ -46,8 +46,10 @@ def capacity(l: Listing, text: str) -> tuple[str, str]:
     size = f"{what} {area} m²" if area else ""
 
     if one:
-        if bed2 or (area and area >= big):
-            why = "є двоспальне ліжко / два ліжка" if bed2 else size
+        big_word = l.is_room and not area and tp.find(tp.BIG_ROOM_WORD, text)
+        if bed2 or (area and area >= big) or big_word:
+            why = ("є двоспальне ліжко / два ліжка" if bed2 else size if area and area >= big
+                   else f"кімнату описано як «{tp.quote(tp.BIG_ROOM_WORD, text)}»")
             return "negotiate", f"пише «на одного» або односпальне ліжко, але {why} — можна спробувати домовитися"
         return "no", "лише для однієї особи" + (f" ({size})" if size else "")
     if bed2:

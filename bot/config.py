@@ -30,10 +30,11 @@ DEFAULTS: dict = {
     },
     "two_penalty": {"likely": 5, "unknown_flat": 7, "unknown_room": 18, "negotiate": 25, "doubtful": 30},
     "weights": {"price": 30, "owner": 20, "location": 20, "furniture": 15, "deposit": 15},
-    "notify": {"max_per_run": 30, "first_run_top": 30, "max_details_per_run": 250, "with_photo": True,
+    "notify": {"max_per_run": 30, "first_run_top": 0, "max_details_per_run": 250, "with_photo": True,
                "description_chars": 200, "send_log": "first_and_manual", "telegram_min_score": 65, "table_every_hours": 12,
                "few_candidates": 5, "few_candidates_min_score": 50,
-               "review_over_budget": 1000, "review_score_gap": 10, "review_late_days": 30},
+               "review_over_budget": 1000, "review_score_gap": 10, "review_late_days": 30,
+               "check_removed": True},
     "telegram_channels": ["sosedi_prague", "arendaprague", "arendavprage"],
     "sources": {"sreality": True, "bezrealitky": True, "ulovdomov": True, "bazos": True, "telegram": True},
 }
@@ -100,7 +101,7 @@ RULES = {
     "two_penalty": {k: _int(0, 100) for k in DEFAULTS["two_penalty"]},
     "weights": {k: _int(0, 100) for k in DEFAULTS["weights"]},
     "notify": {
-        "max_per_run": _int(1, 50), "first_run_top": _int(0, 50), "with_photo": _bool,
+        "max_per_run": _int(1, 50), "first_run_top": _int(0, 200), "check_removed": _bool, "with_photo": _bool,
         "description_chars": _int(0, 600), "max_details_per_run": _int(20, 600),
         "send_log": _choice("first_and_manual", "with_new", "off"),
         "telegram_min_score": _int(0, 100), "table_every_hours": _int(0, 168),

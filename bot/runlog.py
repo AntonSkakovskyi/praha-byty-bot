@@ -57,6 +57,7 @@ class RunLog:
         self.other: list[tuple[Listing, str]] = []
         self.errors: list[str] = []
         self.copies: list[tuple[Listing, str]] = []  # (копія, посилання на головне)
+        self.removed: list[Listing] = []  # уже надіслані, які зняли з сайту (повідомлення відредаговано)
 
     def registration_split(self) -> str:
         """Прописка серед прохідних і скільки відсіяно через неї."""
@@ -83,6 +84,8 @@ class RunLog:
                 " (разом із чергою з минулих запусків)",
                 f"- Надіслано: {count['sent']}, у черзі: {count['queued']}, лише в таблиці: {count['table']}",
                 f"- Відсіяно після перевірки: {len(self.rejected)}",
+                f"- Уже надіслані, які зняли з сайту (повідомлення в чаті позначено): {len(self.removed)}"
+                + ("".join(f"\n  - {l.url}" for l in self.removed)),
                 f"- {self.registration_split()}",
                 f"- Ще не перевірено (наступні запуски): {sum(self.not_checked.values())}"
                 + (f" — {dict(self.not_checked)}" if self.not_checked else "")]

@@ -1035,3 +1035,196 @@ def test_sources_flag_tenant_no_commission(monkeypatch):
 
 def test_budget_decision_21000():
     assert CFG["budget"]["max_total"] == 21000 and CFG["budget"]["exceptional_max_total"] == 22000
+
+
+
+# ---------- «для двох» у постах (фрази з реальних постів 30.11–05.12) ----------
+def test_two_people_phrases_from_posts():
+    yes = ["Максимально для пары и 2х детей.", "Максимально для 2х человек", "Подходит для проживания максимум 2 человек.",
+           "Квартира для пары, без животных", "Можно вдвоем.", "Підійде парі або двом друзям",
+           "Отлично подходит семейной паре", "В двухместных квартирах своя кухня", "Byt je vhodný pro dvojici.",
+           "Suitable for a couple.", "Up to 2 people."]
+    for text in yes:
+        l = L(source="tg:@x", disposition="1+kk", description=text)
+        assert analyze.capacity(l, text)[0] == "yes", text
+    for text in ("Для одного человека или для пары, с хорошим ремонтом", "Подходит для 1 или 2 человек",
+                 "Подходит для одного человека или пары.", "Підходить для однієї особи або пари"):
+        l = L(source="tg:@x", disposition="1+kk", description=text)
+        assert analyze.capacity(l, text) [0] == "yes", text
+    # про сусідів, а не про нас — «вдвох» не означає
+    for text in ("Нас двое, ищем третьего человека", "В двух других комнатах проживают двое молодых парней",
+                 "двухкомнатная квартира в тихом районе"):
+        l = L(source="tg:@x", disposition="pokoj", is_room=True, description=text)
+        assert analyze.capacity(l, text)[0] != "yes", text
+    text = "Квартира двухкомнатная, два человека в каждой комнате"
+    assert analyze.capacity(L(source="tg:@x", is_room=True, disposition="pokoj", description=text), text)[0] == "doubtful"
+
+
+def test_big_room_for_one_is_negotiable_without_area():
+    text = "Сдается уютная большая комната в квартире 2+1. Подходит для одного человека."
+    l = L(source="tg:@x", disposition="pokoj", is_room=True, description=text)
+    st, why = analyze.capacity(l, text)
+    assert st == "negotiate" and "больш" in why
+    assert tp.room_area("Сдаётся большая светлая комната (20+ м²)") == 20
+
+
+# ---------- повний текст анонсу з inzerko.cz ----------
+INZERKO_HTML = """<html><head><meta property="og:image" content="https://img.example/1.jpg"></head><body>
+<div>Тип объявления:</div><div>Долгосрочная аренда</div>
+<ul><li class="w-full"><span class="text-gray-500"> Стоимость: </span><span class="html"> 13 400 Kč </span></li>
+<li><span class="text-gray-500">Залог:</span><span class="html">13 400 Kč</span></li>
+<li><span class="text-gray-500">Арендодатель:</span><span class="html">Частный</span></li>
+<li><span class="text-gray-500">Площадь:</span><span class="html">19 m²</span></li>
+<li><span class="text-gray-500">Тип жилья:</span><span class="html">Комната</span></li>
+<li><span class="text-gray-500">Мебель:</span><span class="html">Да</span></li>
+<li><span class="text-gray-500">Пометка к цене:</span><span class="html">С коммуналкой</span></li></ul>
+<div><h2>Описание:</h2><ul><li><span class="html">Светлая непроходная комната в Праге 9, Vysočany.
+Подойдет паре или одному человеку. Можно оформить прописку.</span></li></ul></div></body></html>"""
+
+TG_TEASER = """<div class="tgme_widget_message" data-post="sosedi_prague/16680"><div class="tgme_widget_message_text">
+Непроходная комната<br>Город: CZ, Prague Стоимость: 13 400 Kč<br>Светлая непроходная комната в Праге 9, между Vysočanská и Prosek. Рядом мага...<br>Ознакомиться с полным текстом объявления 👇</div>
+<div class="tgme_widget_message_inline_keyboard"><a class="tgme_widget_message_inline_button" href="https://inzerko.cz/show/neproxodnaia-komnata-6?locale=ru">Посмотреть объявление</a></div></div>"""
+
+
+def test_telegram_teaser_gets_full_text(monkeypatch):
+    (l,) = telegram.parse_channel(TG_TEASER, "sosedi_prague")
+    assert l.more_url.startswith("https://inzerko.cz/show/neproxodnaia-komnata-6")
+    asked = []
+
+    class R:
+        status_code, text = 200, INZERKO_HTML
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(telegram.http, "request", lambda m, u, **k: asked.append(u) or R())
+    monkeypatch.setattr(telegram.http, "polite_pause", lambda *a: None)
+    full = telegram.detail(l)
+    assert asked == ["https://inzerko.cz/show/neproxodnaia-komnata-6?locale=ru"]
+    assert (full.rent, full.deposit, full.area, full.is_room, full.furnished, full.agency) == (
+        13400, 13400, 19.0, True, "yes", False)
+    analyze.analyze(full, CFG)
+    assert full.signals["two"] == "yes" and full.all_inclusive and full.signals["registration"] == "yes"
+
+
+def test_telegram_full_text_failure_keeps_teaser(monkeypatch):
+    (l,) = telegram.parse_channel(TG_TEASER, "sosedi_prague")
+
+    def boom(*a, **k):
+        raise OSError("timeout")
+
+    monkeypatch.setattr(telegram.http, "request", boom)
+    full = telegram.detail(l)
+    assert "Рядом мага" in full.description and any("коротким анонсом" in w for w in full.warnings)
+
+
+# ---------- reset: усі прохідні в чат; зняті позначаються ----------
+def _site(monkeypatch, tmp_path, cfg_update=None):
+    from bot import main, runlog, store
+    from bot.sources import sreality, ulovdomov
+    monkeypatch.setattr(store, "PATH", str(tmp_path / "state.json"))
+    monkeypatch.setattr(runlog, "DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(main.http, "polite_pause", lambda *a: None)
+    monkeypatch.setattr(main.time, "sleep", lambda *a: None)
+    cfg, _ = config.load("config.yaml")
+    cfg["notify"].update(cfg_update or {})
+    monkeypatch.setattr(config, "load", lambda: (cfg, []))
+    for mod in (sreality, ulovdomov, bazos, bezrealitky):
+        monkeypatch.setattr(mod, "fetch", lambda m: [])
+    monkeypatch.setattr(telegram, "fetch_channel", lambda ch, *a: [])
+    return main, store
+
+
+def _flat(i, source="sreality"):
+    return L(id=f"{source}:{i}", source=source, url=f"https://example.com/{source}/{i}", disposition="1+kk",
+             rent=11000 + i * 150, fees=2000, area=25 + i * 3 % 40, agency=False, furnished="yes",
+             quarter=["Žižkov", "Karlín", "Vinohrady", "Libeň"][i % 4], district="Praha 3",
+             description=f"Byt číslo {i} pro pár.")
+
+
+def test_reset_sends_everything_that_fits(monkeypatch, tmp_path, capsys):
+    from bot.sources import sreality
+    main, store = _site(monkeypatch, tmp_path, {"max_details_per_run": 40})
+    monkeypatch.setattr(sreality, "fetch", lambda m: [_flat(i) for i in range(45)])
+    monkeypatch.setattr(sreality, "detail", lambda l: l)
+    main.run()
+    out = capsys.readouterr().out
+    assert out.count("[кнопка:") == 40 and "надсилаю усі 40" in out  # не 30
+    main.run()  # решта бази — теж уся в чат, а не в таблицю
+    assert capsys.readouterr().out.count("[кнопка:") == 5
+
+
+def test_send_budget_overflow_goes_to_queue(monkeypatch, tmp_path, capsys):
+    from bot.sources import sreality
+    main, store = _site(monkeypatch, tmp_path)
+    monkeypatch.setattr(sreality, "fetch", lambda m: [_flat(i) for i in range(6)])
+    monkeypatch.setattr(sreality, "detail", lambda l: l)
+    clock = iter(range(0, 100000, 200))  # кожне повідомлення «займає» 200 с
+    monkeypatch.setattr(main.time, "time", lambda: next(clock))
+    main.run()
+    sent = capsys.readouterr().out.count("[кнопка:")
+    assert 0 < sent < 6 and len(store.load()["queue"]) == 6 - sent
+
+
+def test_removed_listing_message_is_edited(monkeypatch, tmp_path, capsys):
+    from bot import notify
+    from bot.sources import sreality
+    main, store = _site(monkeypatch, tmp_path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "c")
+    calls = []
+
+    def fake_call(method, payload, file_path=None):
+        calls.append((method, payload))
+        return {"message_id": 100 + len(calls)} if method.startswith("send") else True
+
+    monkeypatch.setattr(notify, "_call", fake_call)
+    flats = {"sreality": [_flat(1), _flat(2)], "bezrealitky": [_flat(3, "bezrealitky")]}
+    monkeypatch.setattr(sreality, "fetch", lambda m: list(flats["sreality"]))
+    monkeypatch.setattr(bezrealitky, "fetch", lambda m: list(flats["bezrealitky"]))
+    alive = {"sreality:1"}
+    monkeypatch.setattr(sreality, "detail", lambda l: l if l.id in alive or not store.load().get("seen") else None)
+    main.run()
+    st = store.load()
+    assert set(st["sent_msgs"]) == {"sreality:1", "sreality:2", "bezrealitky:3"}
+    photo = {k: v["photo"] for k, v in st["sent_msgs"].items()}
+
+    # sreality:1 випало зі списку (наприклад, змінилась ціна), але сторінка жива; sreality:2 і bezrealitky:3 зняли
+    flats["sreality"], flats["bezrealitky"] = [], []
+    monkeypatch.setattr(sreality, "fetch", lambda m: [_flat(9)])
+    monkeypatch.setattr(bezrealitky, "fetch", lambda m: [_flat(8, "bezrealitky")])
+    monkeypatch.setattr(sreality, "detail", lambda l: l if l.id in ("sreality:1", "sreality:9") else None)
+    calls.clear()
+    main.run()
+    assert not [c for c in calls if c[0].startswith("edit")]  # один пропуск — ще не підстава
+    calls.clear()
+    main.run()
+    edits = {p["message_id"]: (m, p.get("caption") or p.get("text")) for m, p in calls if m.startswith("edit")}
+    st = store.load()
+    assert {k for k, v in st["sent_msgs"].items() if v.get("removed")} == {"sreality:2", "bezrealitky:3"}
+    assert len(edits) == 2 and all("БІЛЬШЕ НЕМАЄ НА САЙТІ" in text for _, text in edits.values())
+    assert "зарезервовано" in edits[st["sent_msgs"]["bezrealitky:3"]["msg"]][1]
+    assert all(m == ("editMessageCaption" if photo[k] else "editMessageText")
+               for k, v in st["sent_msgs"].items() if v.get("removed") for m in [edits[v["msg"]][0]])
+    assert st["catalog"]["sreality:2"]["status"] == "removed"
+    calls.clear()
+    main.run()
+    assert not [c for c in calls if c[0].startswith("edit")]  # уже позначені не чіпаємо
+
+
+def test_reset_keeps_sent_messages(monkeypatch, tmp_path):
+    main, store = _site(monkeypatch, tmp_path)
+    store.save({"seen": {"a": 1e12}, "errors": {}, "queue": [1], "sent_msgs": {"x:1": {"msg": 5, "ts": 1e12}}})
+    monkeypatch.setenv("RUN_MODE", "reset")
+    main.run()
+    st = store.load()
+    assert "x:1" in st["sent_msgs"] and "a" not in st["seen"] and st.get("queue") == []
+
+
+def test_bazos_redirect_means_removed(monkeypatch):
+    class R:
+        status_code, text, url = 200, "<html>seznam</html>", "https://reality.bazos.cz/pronajmu/byt/"
+
+    monkeypatch.setattr(bazos.http, "request", lambda *a, **k: R())
+    l = L(id="bazos:123", source="bazos", url="https://reality.bazos.cz/inzerat/123/x.php")
+    assert bazos.detail(l) is None

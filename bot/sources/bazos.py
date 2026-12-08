@@ -63,6 +63,9 @@ def detail(l: Listing) -> Listing | None:
     r = http.request("GET", l.url)
     if r.status_code in (404, 410):
         return None
+    ad = l.id.split(":", 1)[1]
+    if f"/inzerat/{ad}" not in (r.url or l.url):  # зняте оголошення Bazoš перекидає на список
+        return None
     soup = BeautifulSoup(r.text, "html.parser")
     d = soup.select_one(".popisdetail")
     if d:
