@@ -82,8 +82,10 @@ def enrich_from_text(l: Listing) -> None:
             l.furnished = "no"
         elif tp.find(tp.FURN_YES, text):
             l.furnished = "yes"
-    if not l.all_inclusive and tp.find(tp.ALL_INCL, text):
+    if not l.all_inclusive and tp.find(tp.ALL_INCL, tp.without_deposit_clauses(text)):
         l.all_inclusive = True
+    if l.all_inclusive and tp.find(tp.FEES_ON_TOP, text):
+        l.all_inclusive = False  # «+ poplatky …» прямо каже, що оренда не «з усім»
     if l.energy_included is None and tp.find(tp.ENERGY_SEPARATE, text):
         l.energy_included = False
     denied = tp.find(tp.COMMISSION_DENIED, text)
@@ -99,6 +101,9 @@ def enrich_from_text(l: Listing) -> None:
         l.energy_included, l.all_inclusive = True, False
     if l.deposit is None and prices.get("deposit"):
         l.deposit = prices["deposit"]
+    months, with_fees = tp.deposit_in_months(text)
+    if l.deposit is None and months and l.rent:
+        l.deposit = months * (l.rent + ((l.fees or 0) if with_fees else 0))
     if l.commission is None and prices.get("commission"):
         l.commission = prices["commission"]
     rents, phrase = tp.commission_in_rents(text)
@@ -113,8 +118,12 @@ def enrich_from_text(l: Listing) -> None:
         l.agency = True
     if denied and not rents:
         l.signals["no_commission_said"] = True
-    if not l.available_from:
-        l.available_from = tp.available_from_text(l.description or "")
+    said = tp.available_from_text(l.description or "")
+    # поле сайту буває давно застарілим (Sreality: 2023), а в тексті «Volné od 1. 2. 2027» — тоді віримо тексту
+    if said and (not l.available_from or (l.available_from < date.today().isoformat() and said > l.available_from)):
+        if l.available_from:
+            l.signals["available_note"] = f"на сайті вказано {l.available_from}, у тексті — {said}"
+        l.available_from = said
     if not l.area and not l.is_room:
         l.area = tp.flat_area(l.title) or tp.flat_area(l.description)
     if l.is_room and l.rent and "two_price" not in l.signals:

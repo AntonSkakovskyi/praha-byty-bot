@@ -349,6 +349,33 @@ DEPOSIT_INSTALLMENTS = _rx(
     r"(залог|депозит|кауце|кауц\w*) .{0,25}(частями|частинами|розстроч|рассроч|в два|у два)",
     r"без (залога|депозита|кауце|застави)",
 )
+# речення про заставу: «Kauce 1 měsíční nájem včetně poplatků» — це про заставу, а не про те, що оренда «з усім»
+_DEPOSIT_CLAUSE = re.compile(fold(r"(kauc|jistot|vratn|deposit|залог|депозит|кауц|застав)[^!?;|]{0,50}"), re.I)
+# «+ poplatky 4 900», «+ služby», «+ energie» — платежі прямо понад оренду
+FEES_ON_TOP = _rx(r"\+ ?(poplatk|popl\.|sluzb|zaloh|energi|elektri|utilit|bills)", r"\+ ?(комун|коммун|платеж|енерг|энерг)")
+# «kauce 1 měsíční nájem (včetně poplatků)» / «kauce ve výši dvou nájmů»
+DEPOSIT_MONTHS = _rx(
+    r"(?:kauc\w*|jistot\w*)(?: (?:ve vysi|cini|je|:))*[ :]*(1|2|3|jeden|jedna|jednoho|jedno|dva|dve|dvou|tri|trech)"
+    r" ?(?:x )?(?:mesicni\w* )?(?:najm|najem|mesic)\w*( (?:vcetne|vc\.?|i s|se) (?:poplatk|sluzeb|zaloh|energi))?",
+)
+_MONTHS_WORDS = {"1": 1, "jeden": 1, "jedna": 1, "jednoho": 1, "jedno": 1, "2": 2, "dva": 2, "dve": 2, "dvou": 2,
+                 "3": 3, "tri": 3, "trech": 3}
+
+
+def without_deposit_clauses(text: str) -> str:
+    """Текст без слів, що йдуть одразу після «kauce / залог» (до ~50 символів, у межах рядка)."""
+    lines = " | ".join(norm(x) for x in (text or "").split("\n"))
+    return _DEPOSIT_CLAUSE.sub(" ", lines)
+
+
+def deposit_in_months(text: str) -> tuple[int, bool]:
+    """(скільки місячних орендна застава, чи разом із платежами); (0, False), якщо не сказано."""
+    m = DEPOSIT_MONTHS.search(norm(text))
+    if not m:
+        return 0, False
+    return _MONTHS_WORDS.get(m.group(1), 0), bool(m.group(2))
+
+
 NO_DEPOSIT = _rx(r"(bez|nulova) kauc", r"no deposit", r"без (залога|депозита|кауце|застави)")
 
 # --- агентство ---

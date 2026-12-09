@@ -1266,3 +1266,35 @@ def test_photo_uploaded_when_telegram_cannot_fetch_url(monkeypatch):
     calls.clear()
     assert notify.send_listing(l) == {"msg": 77, "photo": False}  # фото так і не вийшло — текстом
     assert calls == [("sendPhoto", False), ("sendMessage", False)]
+
+
+
+# ---------- Mostecká (Sreality 1679253580, 09.12): «včetně poplatků» було про заставу ----------
+MOSTECKA = ("Nabízíme Vám příležitost pronajmout si moderní slunný byt ve 4. patře historického domu. "
+            "Kauce 1 měsíční nájem včetně poplatků. Volné od 1. 2. 2027.\n"
+            "+ poplatky 4900,- kč, provize RK 20000,- kč")
+
+
+def test_deposit_phrase_is_not_all_inclusive():
+    from datetime import date
+    l = L(source="sreality", disposition="1+kk", area=27, rent=20000, fees=4900, commission=20000, agency=True,
+          furnished="yes", quarter="Malá Strana", district="Praha 1", available_from="2023-02-19",
+          description=MOSTECKA)
+    analyze.enrich_from_text(l)
+    assert not l.all_inclusive
+    assert l.deposit == 24900  # один місяць разом із платежами
+    if date.today().isoformat() < "2027-02-01":
+        assert l.available_from == "2027-02-01" and "2023-02-19" in l.signals["available_note"]
+    l = L(source="sreality", disposition="1+kk", area=27, rent=20000, fees=4900, commission=20000, agency=True,
+          furnished="yes", quarter="Malá Strana", district="Praha 1", description=MOSTECKA.replace("Volné od 1. 2. 2027.", ""))
+    analyze.analyze(l, CFG)
+    assert l.total >= 20000 + 4900 and "усе включено" not in l.total_note
+    assert l.reject  # понад бюджет
+
+
+def test_real_all_inclusive_still_works():
+    for text in ("Cena 15 000 Kč včetně energií.", "Nájem vč. poplatků 16 000 Kč, kauce 2 nájmy."):
+        l = L(source="sreality", disposition="1+kk", rent=15000, description=text)
+        analyze.enrich_from_text(l)
+        assert l.all_inclusive, text
+    assert tp.deposit_in_months("Vratná kauce ve výši dvou nájmů.") == (2, False)
